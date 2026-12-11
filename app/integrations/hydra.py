@@ -89,6 +89,29 @@ async def reject_consent(challenge: str, error: str, description: str) -> str:
     return _redirect(await _call("PUT", "consent", "reject", challenge, {"error": error, "error_description": description}))
 
 
+async def revoke_subject_sessions(subject: str) -> None:
+    """End everything Hydra holds for a subject: every consent session, which revokes
+    the refresh tokens (and opaque access tokens) issued under it, then every login
+    session, so no browser Hydra remembers can sign in again without a password.
+    Already-issued JWT access tokens stay valid until they expire (5 minutes):
+    services check them offline."""
+    base = get_settings().hydra_admin_url.rstrip("/")
+    for path, params in (
+        ("/admin/oauth2/auth/sessions/consent", {"subject": subject, "all": "true"}),
+        ("/admin/oauth2/auth/sessions/login", {"subject": subject}),
+    ):
+        try:
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                response = await client.delete(base + path, params=params)
+        except httpx.HTTPError as exc:
+            logger.error("hydra DELETE %s failed: %s", path, type(exc).__name__)
+            raise HydraUnavailable(path) from exc
+        # 404: nothing to revoke for this subject
+        if response.status_code >= 400 and response.status_code != 404:
+            logger.error("hydra DELETE %s returned %s", path, response.status_code)
+            raise HydraUnavailable(path)
+
+
 async def get_logout_request(challenge: str) -> dict:
     return await _call("GET", "logout", "", challenge)
 

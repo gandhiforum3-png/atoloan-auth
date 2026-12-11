@@ -1,0 +1,118 @@
+"""
+/internal/dealers/{id}/revoke-sessions: dealer-hub ends a dealer's Hydra sessions.
+Hydra faked; the Hydra client itself checked against a fake admin API.
+"""
+import asyncio
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import get_settings
+from app.integrations import hydra
+from app.main import app
+
+TOKEN = "dealer-hub-to-auth-token"
+URL = "/internal/dealers/DLR-000007/revoke-sessions"
+
+
+@pytest.fixture
+def client():
+    return TestClient(app)
+
+
+@pytest.fixture
+def revoked(monkeypatch):
+    monkeypatch.setattr(get_settings(), "token_from_dealer_hub", TOKEN)
+    calls = []
+
+    async def revoke_subject_sessions(subject):
+        calls.append(subject)
+
+    monkeypatch.setattr(hydra, "revoke_subject_sessions", revoke_subject_sessions)
+    return calls
+
+
+def test_ends_the_dealers_sessions(client, revoked, caplog):
+    caplog.set_level("INFO")
+    response = client.post(URL, headers={"X-Service-Token": TOKEN})
+    assert response.status_code == 204
+    assert revoked == ["DLR-000007"]
+    assert "service call from dealer-hub" in caplog.text
+    assert TOKEN not in caplog.text
+
+
+# bytes: a non-ASCII header as it arrives on the wire (latin-1), a mismatch, not a crash
+@pytest.mark.parametrize("token", ["", "wrong", "dealer-hub-to-auth-tokenX", "ünïcode".encode("latin-1")])
+def test_refuses_any_other_token(client, revoked, token):
+    assert client.post(URL, headers={"X-Service-Token": token}).status_code == 401
+    assert revoked == []
+
+
+def test_refuses_everything_when_no_token_is_configured(client, revoked, monkeypatch):
+    monkeypatch.setattr(get_settings(), "token_from_dealer_hub", "")
+    assert client.post(URL, headers={"X-Service-Token": ""}).status_code == 401
+    assert client.post(URL).status_code == 401
+    assert revoked == []
+
+
+@pytest.mark.parametrize("header", ["X-Forwarded-For", "X-Real-IP", "X-Forwarded-Host"])
+def test_not_found_through_the_public_ingress(client, revoked, header):
+    # Even with the right token: /internal is for the cluster only
+    response = client.post(URL, headers={"X-Service-Token": TOKEN, header: "203.0.113.9"})
+    assert response.status_code == 404
+    assert revoked == []
+
+
+@pytest.mark.parametrize("dealer_id", ["7", "DLR-1", "dlr-000007", "DLR-000007x"])
+def test_only_dealer_ids(client, revoked, dealer_id):
+    # Customers' subjects are account numbers: this route can never end a customer's sessions
+    response = client.post(f"/internal/dealers/{dealer_id}/revoke-sessions", headers={"X-Service-Token": TOKEN})
+    assert response.status_code == 422
+    assert revoked == []
+
+
+def test_hydra_down_is_a_503(client, revoked, monkeypatch):
+    async def down(subject):
+        raise hydra.HydraUnavailable("x")
+
+    monkeypatch.setattr(hydra, "revoke_subject_sessions", down)
+    assert client.post(URL, headers={"X-Service-Token": TOKEN}).status_code == 503
+
+
+def test_browser_posts_elsewhere_still_need_this_sites_origin(client):
+    assert client.post("/login/email", data={}).status_code == 403
+
+
+# ── the Hydra admin calls ─────────────────────────────────────────────────────
+
+def _fake_admin(monkeypatch, status_by_path):
+    seen = []
+
+    def handler(request: httpx.Request):
+        seen.append((request.method, request.url.path, dict(request.url.params)))
+        return httpx.Response(status_by_path.get(request.url.path, 204))
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(hydra.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    return seen
+
+
+def test_revokes_consent_then_login_sessions(monkeypatch):
+    seen = _fake_admin(monkeypatch, {})
+    asyncio.run(hydra.revoke_subject_sessions("DLR-000007"))
+    assert seen == [
+        ("DELETE", "/admin/oauth2/auth/sessions/consent", {"subject": "DLR-000007", "all": "true"}),
+        ("DELETE", "/admin/oauth2/auth/sessions/login", {"subject": "DLR-000007"}),
+    ]
+
+
+def test_nothing_to_revoke_is_fine(monkeypatch):
+    _fake_admin(monkeypatch, {"/admin/oauth2/auth/sessions/login": 404})
+    asyncio.run(hydra.revoke_subject_sessions("DLR-000007"))
+
+
+def test_a_hydra_error_is_unavailable(monkeypatch):
+    _fake_admin(monkeypatch, {"/admin/oauth2/auth/sessions/consent": 500})
+    with pytest.raises(hydra.HydraUnavailable):
+        asyncio.run(hydra.revoke_subject_sessions("DLR-000007"))

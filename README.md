@@ -97,6 +97,7 @@ proxy against real Hydra, with `O2P_BIN` and `REDIS_URL` set. It checks:
 | `GET /consent?consent_challenge=` | Our own clients only (`skip_consent`); re-checks the account; sets token claims |
 | `GET /logout?logout_challenge=` | Accepts and returns to Hydra |
 | `GET /error` | Hydra's error page |
+| `POST /internal/dealers/{dealer_id}/revoke-sessions` | dealer-hub only (`TOKEN_FROM_DEALER_HUB`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer after a password change, reset or deactivation. Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
 | `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
 
 Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),
@@ -173,5 +174,6 @@ HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
 | `DEALER_CLIENTS` | dealer-web | Hydra clients whose users sign in with a dealer password |
 | `DEALER_HUB_URL` | http://localhost:8000 | dealer-hub-backend (`/internal/auth`) |
 | `TOKEN_TO_DEALER_HUB` | — | this service's own token for dealer-hub (= its `TOKEN_FROM_AUTH`; `atoloan/<env>/auth-to-dealer-hub`) |
+| `TOKEN_FROM_DEALER_HUB` | — | dealer-hub's own token for `/internal` (= its `TOKEN_TO_AUTH`; `TOKEN_DEALER_HUB_TO_AUTH` in `atoloan/<env>/auth`). Unset = `/internal` refuses every call |
 | `LOGIN_REMEMBER_SECONDS` | 43200 | how long Hydra remembers a sign-in |
 | `ENABLE_DOCS` | false | expose `/docs` |

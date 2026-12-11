@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.consent import router as consent_router
 from app.api.health import router as health_router
+from app.api.internal import router as internal_router
 from app.api.login import router as login_router
 from app.core.config import get_settings
 
@@ -50,7 +51,9 @@ async def guards(request: Request, call_next):
     """CSRF: the forms only post from this service's own pages, and browsers always
     send Origin on a POST. Every page carries a one-time challenge in its URL, so
     no Referer leaves it, nothing is cached, and it can't be framed (clickjacking)."""
-    if request.method == "POST" and request.headers.get("origin") != settings.public_origin:
+    # /internal/: service calls, no browser, so no Origin; authenticated by token instead
+    if (request.method == "POST" and not request.url.path.startswith("/internal/")
+            and request.headers.get("origin") != settings.public_origin):
         return PlainTextResponse("cross-origin request blocked", status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
@@ -67,3 +70,4 @@ app.mount("/static", StaticFiles(directory=str(Path(__file__).resolve().parent /
 app.include_router(health_router)
 app.include_router(login_router)
 app.include_router(consent_router)
+app.include_router(internal_router)
