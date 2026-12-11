@@ -1,0 +1,48 @@
+# Ory Hydra (v26.2.0) for Atoloans. Local values; deployed environments override
+# with env vars (URLS_SELF_ISSUER, URLS_LOGIN, ..., DSN, SECRETS_SYSTEM).
+# Keys: hydra --help / https://github.com/ory/hydra/blob/v26.2.0/.schema/config.schema.json
+
+serve:
+  public:
+    port: 4444
+  admin:
+    port: 4445          # cluster-internal only: it can accept a login for anyone
+  cookies:
+    same_site_mode: Lax # the browser returns to Hydra from the login page and the app
+
+urls:
+  self:
+    issuer: http://localhost:4444
+  login: http://localhost:8004/login
+  consent: http://localhost:8004/consent
+  logout: http://localhost:8004/logout
+  error: http://localhost:8004/error
+  post_logout_redirect: http://localhost:5173/
+
+strategies:
+  # Services check access tokens themselves against Hydra's JWKS (ES256, see
+  # scripts/hydra_keys.py). Short-lived, so revocation lag is at most 5 minutes.
+  access_token: jwt
+
+ttl:
+  access_token: 5m
+  id_token: 5m
+  auth_code: 5m
+  refresh_token: 12h
+  authentication_session: 12h   # matches LOGIN_REMEMBER_SECONDS in atoloans-auth
+  login_consent_request: 30m
+
+oauth2:
+  pkce:
+    enforced: true              # every client, confidential ones included
+  # The claims atoloans-auth sets at consent, at the top level of the access
+  # token (not under "ext"), and only there.
+  allowed_top_level_claims: [typ, email]
+  mirror_top_level_claims: false
+  expose_internal_errors: false
+  grant:
+    refresh_token:
+      rotation_grace_period: 0s # strict rotation: a refresh token works once
+
+log:
+  leak_sensitive_values: false

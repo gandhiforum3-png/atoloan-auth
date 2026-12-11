@@ -1,0 +1,107 @@
+# atoloans-auth
+
+Sign-in for Atoloans. [Ory Hydra](https://github.com/ory/hydra) (open source, OpenID Certified)
+is the OAuth 2.0 / OpenID Connect provider: `/oauth2/auth`, `/oauth2/token`, refresh tokens,
+JWKS, discovery, logout. This service is Hydra's **login, consent and logout provider**: the
+pages where people sign in, and the decision about who they are and what goes in their tokens.
+
+```
+browser ──► app (oauth2-proxy, step 2d) ──► Hydra /oauth2/auth ──► atoloans-auth /login
+                                                                     email → 6-digit code → accept login
+            Hydra ◄──────────────────────────────────────────────── 303 to Hydra
+            Hydra ──► atoloans-auth /consent  (our own apps: no screen; claims into the tokens)
+app ◄── code ── Hydra;  app ──► Hydra /oauth2/token (code + PKCE verifier) ──► access, ID and refresh tokens
+services check the access token (ES256 JWT, 5 minutes) against Hydra's JWKS
+```
+
+Today: **customers** (email code), for clients listed in `CUSTOMER_CLIENTS`. Dealer password
+login, the services' token library, oauth2-proxy and the Kubernetes manifests are the next
+parts of step 2 in the auth plan.
+
+## Tokens
+
+| Token | Lifetime | Contents |
+|---|---|---|
+| Access (JWT, ES256) | 5 min | `iss`, `sub` (account id), `aud` (`atoloans-api`), `scp`, `typ` = `customer`, `email` |
+| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]`), `typ`, `email`, `email_verified` |
+| Refresh (opaque) | 12 h | Rotates on every use; reusing an old one revokes the whole chain |
+
+Hydra's settings are in `hydra/hydra.yml`: PKCE (S256) required for every client, strict
+refresh rotation, custom claims at the top level only.
+
+## Endpoints (this service)
+
+| Path | What it does |
+|---|---|
+| `GET /login?login_challenge=` | Email form; a browser Hydra remembers goes straight back (after checking the account is still active) |
+| `POST /login/email` | Turnstile, then email a code (5 per hour per email) |
+| `POST /login/code` | Check the code (5 tries per code, 10 per day per email), accept the login with Hydra |
+| `GET /consent?consent_challenge=` | Our own clients only (`skip_consent`); re-checks the account; sets token claims |
+| `GET /logout?logout_challenge=` | Accepts and returns to Hydra |
+| `GET /error` | Hydra's error page |
+| `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
+
+Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),
+a strict CSP, no framing. Form posts are refused unless `Origin` is this service's own.
+
+## Database
+
+The shared atoloan PostgreSQL: reads and writes `users` and `customer_login_codes`, whose
+schema atoloan-backend owns (`scripts/run_migrations.py`). Codes are the same as
+atoloan-backend's (same table, same limits), so both can sign customers in during the
+switch-over. Hydra keeps its own data in a separate database (`hydra`).
+
+## Local development
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env
+# Hydra: download the release binary (https://github.com/ory/hydra/releases, v26.2.0)
+createdb -h localhost hydra
+DSN="postgres://$USER@localhost:5432/hydra?sslmode=disable" hydra migrate sql up -e --yes
+DSN="postgres://$USER@localhost:5432/hydra?sslmode=disable" hydra serve all --dev -c hydra/hydra.yml
+.venv/bin/python scripts/hydra_keys.py        # ES256 signing keys, before the first token
+CUSTOMER_WEB_CLIENT_SECRET=... .venv/bin/python scripts/hydra_clients.py
+.venv/bin/uvicorn app.main:app --reload --port 8004
+```
+
+Or `docker compose up` (Hydra image pinned by digest; see `docker-compose.yml`).
+
+Without `APP_ENV`, sign-in codes are logged (`DEV email for …`) instead of emailed and
+Turnstile is skipped. With `APP_ENV` set, missing `TURNSTILE_SECRET_KEY`, `SES_FROM_EMAIL` or
+`CUSTOMER_AUTH_SECRET` refuses sign-in instead of skipping.
+
+Ports: dealer-hub-backend 8000, atoloan-backend 8001, rate-sheets 8002, bank-finder 8003,
+this service 8004, Hydra 4444 (public) and 4445 (admin).
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -q --ignore=tests/integration   # Hydra and the DB faked (what CI runs)
+.venv/bin/python -m pytest -q                              # + the sign-in code service on local Postgres
+HYDRA_BIN=/path/to/hydra .venv/bin/python scripts/e2e.py   # real Hydra, full browser flow
+```
+
+`scripts/e2e.py` runs Hydra on a throwaway database and checks, end to end:
+- sign-in, the code and consent;
+- the tokens: ES256, issuer, audience, claims, lifetimes;
+- refresh rotation and reuse revocation;
+- a replayed authorization code is refused and revokes what it issued;
+- PKCE is required, and `plain` is refused;
+- the CSRF guard and security headers;
+- a remembered browser, a disabled account, and logout.
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PG*` / `DATABASE_URL` | localhost / atoloan | shared atoloan database |
+| `HYDRA_ADMIN_URL` | http://localhost:4445 | Hydra admin API (never exposed outside the cluster) |
+| `PUBLIC_URL` | http://localhost:8004 | this service's origin (CSRF check, Turnstile hostname) |
+| `APP_ENV` | — | dev / uat / prod; empty = local fallbacks |
+| `CUSTOMER_AUTH_SECRET` | — | HMAC key for stored codes; same as atoloan-backend's |
+| `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | — | Cloudflare Turnstile on the email step |
+| `SES_FROM_EMAIL` / `AWS_REGION` | — / us-east-2 | sign-in code email |
+| `CUSTOMER_CLIENTS` | customer-web | Hydra clients whose users sign in with an email code |
+| `LOGIN_REMEMBER_SECONDS` | 43200 | how long Hydra remembers a sign-in |
+| `ENABLE_DOCS` | false | expose `/docs` |

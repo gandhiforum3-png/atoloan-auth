@@ -1,0 +1,53 @@
+# Local stack: Hydra (OpenID Connect provider) + atoloans-auth (its login pages).
+# Postgres is the one on your machine (atoloan database + a `hydra` database):
+#   createdb -h localhost hydra
+#   cp .env.example .env    # fill in CUSTOMER_WEB_CLIENT_SECRET at least
+#   docker compose up
+# Then: discovery at http://localhost:4444/.well-known/openid-configuration
+
+x-hydra-image: &hydra-image oryd/hydra:v26.2.0-distroless@sha256:ad53a123ddf869fc23ea74f3d76b47e2966dc52f559e93ab31f81440f4d60c5e
+
+services:
+  hydra-migrate:
+    image: *hydra-image
+    command: migrate sql up -e --yes
+    environment:
+      DSN: postgres://${HYDRA_DB_USER:-postgres}:${HYDRA_DB_PASSWORD:-}@host.docker.internal:5432/hydra?sslmode=disable
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  hydra:
+    image: *hydra-image
+    command: serve all --dev --sqa-opt-out -c /etc/hydra/hydra.yml   # --dev: plain-http issuer, local only
+    depends_on:
+      hydra-migrate: {condition: service_completed_successfully}
+    environment:
+      DSN: postgres://${HYDRA_DB_USER:-postgres}:${HYDRA_DB_PASSWORD:-}@host.docker.internal:5432/hydra?sslmode=disable
+      SECRETS_SYSTEM: ${HYDRA_SYSTEM_SECRET:-local-dev-only-hydra-secret-0123456789}
+    volumes: ["./hydra/hydra.yml:/etc/hydra/hydra.yml:ro"]
+    ports:
+      - "4444:4444"            # public: /oauth2/auth, /oauth2/token, JWKS, discovery
+      - "127.0.0.1:4445:4445"  # admin: never beyond this machine
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  # ES256 signing keys and the OAuth clients; idempotent, runs once per `up`
+  hydra-setup:
+    build: .
+    command: sh -c "python scripts/hydra_keys.py && python scripts/hydra_clients.py"
+    depends_on: [hydra]
+    restart: on-failure
+    environment:
+      HYDRA_ADMIN_URL: http://hydra:4445
+      CUSTOMER_WEB_CLIENT_SECRET: ${CUSTOMER_WEB_CLIENT_SECRET:?set it in .env}
+      CUSTOMER_WEB_REDIRECT_URI: ${CUSTOMER_WEB_REDIRECT_URI:-http://localhost:4180/oauth2/callback}
+      CUSTOMER_WEB_POST_LOGOUT_URI: ${CUSTOMER_WEB_POST_LOGOUT_URI:-http://localhost:5173/}
+
+  auth:
+    build: .
+    depends_on: [hydra]
+    env_file: [.env]
+    environment:
+      HYDRA_ADMIN_URL: http://hydra:4445
+      PUBLIC_URL: http://localhost:8004
+      PGHOST: host.docker.internal
+    ports: ["8004:8000"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
