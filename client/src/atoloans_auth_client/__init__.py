@@ -9,4 +9,4 @@ See verifier.py for exactly what a token must satisfy.
 from atoloans_auth_client.verifier import AuthError, AuthUnavailable, Principal, TokenVerifier
 
 __all__ = ["AuthError", "AuthUnavailable", "Principal", "TokenVerifier"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
