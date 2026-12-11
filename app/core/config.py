@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     # only lets atoloans-auth's own token check passwords.
     dealer_hub_url: str = "http://localhost:8000"
     token_to_dealer_hub: str = ""
+    # dealer-hub's own token for this service's /internal routes (ending a dealer's
+    # sessions after a password change): TOKEN_FROM_DEALER_HUB = dealer-hub's
+    # TOKEN_TO_AUTH. Unset = those routes refuse every call.
+    token_from_dealer_hub: str = ""
     # How long a sign-in is remembered (Hydra's login session), in seconds
     login_remember_seconds: int = 12 * 60 * 60
 
