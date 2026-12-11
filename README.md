@@ -95,7 +95,7 @@ allowed only the audiences and scopes it needs:
 | Client | Calls | Audience | Scopes |
 |---|---|---|---|
 | `atoloan-api` | rate-sheets | `atoloans-rate-sheets` | `ratesheets:parse`, `ratesheets:ingest` |
-| `dealer-hub` | atoloan-api | `atoloans-api` | `creditunions:read`, `creditunions:write`, `ratesheets:upload`, `loanapplications:read`, `customers:admin`, `users:write` |
+| `dealer-hub` | atoloan-api | `atoloans-api` | `creditunions:read`, `creditunions:write`, `ratesheets:upload`, `loanapplications:read`, `customers:admin` |
 | `dealer-hub` | bank-finder | `atoloans-bank-finder` | `softpull:run`, `creditreports:read` |
 | `dealer-hub` | this service | `atoloans-auth` | `sessions:revoke` |
 | `bank-finder` | dealer-hub | `atoloans-dealer-api` | `banknetwork:read` |

@@ -75,7 +75,7 @@
       "client_credentials"
     ],
     "response_types": [],
-    "scope": "creditunions:read creditunions:write ratesheets:upload loanapplications:read customers:admin users:write softpull:run creditreports:read sessions:revoke",
+    "scope": "creditunions:read creditunions:write ratesheets:upload loanapplications:read customers:admin softpull:run creditreports:read sessions:revoke",
     "audience": [
       "atoloans-api",
       "atoloans-bank-finder",
