@@ -2,17 +2,21 @@
 Hydra's login endpoint: who is signing in.
 
 GET  /login?login_challenge=…     Hydra sends the browser here. A remembered browser
-                                  (skip) goes straight back; otherwise the email form.
-POST /login/email                 Turnstile, then email a 6-digit code.
-POST /login/code                  Check the code, accept the login with Hydra, and
-                                  send the browser back to Hydra (303).
+                                  (skip) goes straight back, once the account is checked
+                                  still active; otherwise the sign-in form for the app:
+                                    customer apps (CUSTOMER_CLIENTS): email -> 6-digit code
+                                    dealer apps (DEALER_CLIENTS):     email + password
+POST /login/email                 Customers: Turnstile, then email a 6-digit code.
+POST /login/code                  Customers: check the code.
+POST /login/dealer                Dealers: dealer-hub checks the password.
 
-Customers only for now (clients in CUSTOMER_CLIENTS); any other client's login
-is rejected back to it. Dealer password login comes next.
+On success the login is accepted with Hydra and the browser goes back to Hydra (303).
+A login for any other client is rejected back to it.
 """
 import asyncio
 import logging
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import RedirectResponse
@@ -22,7 +26,7 @@ from app.copy import pick_language
 from app.core.captcha import CaptchaFailed, CaptchaUnavailable, client_ip, verify_captcha
 from app.core.config import get_settings
 from app.db import get_engine
-from app.integrations import hydra
+from app.integrations import dealer_hub, hydra
 from app.integrations.email import send_disabled_notice, send_login_code
 from app.services import customers
 
@@ -30,12 +34,16 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["login"])
 
+Kind = Literal["customer", "dealer"]
+
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _CODE = re.compile(r"^\d{6}$")
 # Hydra v26 challenges are stateless encrypted blobs, ~1.7 KB
 _MAX_CHALLENGE = 4096
 _CHALLENGE = Query(..., min_length=1, max_length=_MAX_CHALLENGE)
-_CUSTOMER_AMR = ["otp"]  # RFC 8176: a one-time password (the emailed code)
+# RFC 8176 authentication methods: a one-time password (the emailed code) / a password
+_AMR: dict[Kind, list[str]] = {"customer": ["otp"], "dealer": ["pwd"]}
+_FORM: dict[Kind, str] = {"customer": "email.html", "dealer": "dealer.html"}
 
 
 class _Stop(Exception):
@@ -50,9 +58,26 @@ def _redirect(url: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
 
 
-async def _customer_login_request(request: Request, challenge: str, lang: str) -> dict:
-    """Hydra's login request, if it's live and for a customer client. Otherwise
-    raises _Stop with the page (or Hydra redirect) to show instead."""
+def _kind_of(client_id: str | None) -> Kind | None:
+    settings = get_settings()
+    if client_id in settings.customer_client_ids:
+        return "customer"
+    if client_id in settings.dealer_client_ids:
+        return "dealer"
+    return None
+
+
+async def _reject(request: Request, challenge: str, lang: str, description: str):
+    try:
+        return _redirect(await hydra.reject_login(challenge, "access_denied", description))
+    except (hydra.ChallengeGone, hydra.HydraUnavailable):
+        return message_page(request, lang, "error", 400)
+
+
+async def _login_request(request: Request, challenge: str, lang: str, want: Kind | None = None) -> tuple[dict, Kind]:
+    """Hydra's login request and which kind of user it's for, if it's live and for
+    one of our apps (of kind `want`, when given). Otherwise raises _Stop with the
+    page (or Hydra redirect) to show instead."""
     try:
         login = await hydra.get_login_request(challenge)
     except hydra.ChallengeGone:
@@ -60,23 +85,24 @@ async def _customer_login_request(request: Request, challenge: str, lang: str) -
     except hydra.HydraUnavailable:
         raise _Stop(message_page(request, lang, "unavailable", 503))
     client_id = (login.get("client") or {}).get("client_id")
-    if client_id not in get_settings().customer_client_ids:
+    kind = _kind_of(client_id)
+    if kind is None:
         logger.warning("login refused: client %s has no sign-in page here", client_id)
-        try:
-            raise _Stop(_redirect(await hydra.reject_login(challenge, "access_denied", "no sign-in page for this client")))
-        except (hydra.ChallengeGone, hydra.HydraUnavailable):
-            raise _Stop(message_page(request, lang, "error", 400))
-    return login
+        raise _Stop(await _reject(request, challenge, lang, "no sign-in page for this client"))
+    if want is not None and kind != want:
+        # A customer form posted with a dealer app's challenge, or the reverse
+        raise _Stop(message_page(request, lang, "error", 400))
+    return login, kind
 
 
-async def _accept_customer(request: Request, challenge: str, lang: str, account_id: int) -> RedirectResponse:
+async def _accept(request: Request, challenge: str, lang: str, kind: Kind, subject: str) -> RedirectResponse:
     try:
         return _redirect(await hydra.accept_login(
             challenge,
-            subject=str(account_id),
+            subject=subject,
             remember_for=get_settings().login_remember_seconds,
-            amr=_CUSTOMER_AMR,
-            context={"typ": "customer"},
+            amr=_AMR[kind],
+            context={"typ": kind},
         ))
     except hydra.ChallengeGone:
         return message_page(request, lang, "expired", 410)
@@ -84,29 +110,41 @@ async def _accept_customer(request: Request, challenge: str, lang: str, account_
         return message_page(request, lang, "unavailable", 503)
 
 
+async def _still_active(kind: Kind, subject: str) -> bool | None:
+    """Whether a remembered subject may still sign in; None if that can't be checked now."""
+    if kind == "customer":
+        async with get_engine().connect() as conn:
+            return await customers.active_customer(conn, subject) is not None
+    try:
+        return await dealer_hub.get_dealer(subject) is not None
+    except dealer_hub.DealerHubUnavailable:
+        return None
+
+
 @router.get("/login")
 async def login_page(request: Request, login_challenge: str = _CHALLENGE, lang: str | None = Query(None, max_length=8)):
     try:
-        login = await _customer_login_request(request, login_challenge, pick_language(lang))
+        login, kind = await _login_request(request, login_challenge, pick_language(lang))
     except _Stop as stop:
         return stop.response
     ui_locales = (login.get("oidc_context") or {}).get("ui_locales") or []
     lang = pick_language(lang, " ".join(ui_locales), request.headers.get("accept-language"))
 
     if login.get("skip"):
-        # Hydra remembers this browser. The account may have been closed or
-        # disabled since, so check before letting it straight back in.
-        async with get_engine().connect() as conn:
-            customer = await customers.active_customer(conn, login.get("subject") or "")
-        if customer is None:
-            try:
-                return _redirect(await hydra.reject_login(login_challenge, "access_denied", "account unavailable"))
-            except (hydra.ChallengeGone, hydra.HydraUnavailable):
-                return message_page(request, lang, "error", 400)
-        return await _accept_customer(request, login_challenge, lang, customer["id"])
+        # Hydra remembers this browser. The account may have been closed,
+        # disabled or deactivated since, so check before letting it straight back in.
+        subject = login.get("subject") or ""
+        active = await _still_active(kind, subject)
+        if active is None:
+            return message_page(request, lang, "unavailable", 503)
+        if not active:
+            return await _reject(request, login_challenge, lang, "account unavailable")
+        return await _accept(request, login_challenge, lang, kind, subject)
 
-    return render(request, "email.html", lang, challenge=login_challenge)
+    return render(request, _FORM[kind], lang, challenge=login_challenge)
 
+
+# --- Customers: emailed code ---
 
 @router.post("/login/email")
 async def request_code(
@@ -118,7 +156,7 @@ async def request_code(
 ):
     lang = pick_language(lang)
     try:
-        await _customer_login_request(request, login_challenge, lang)
+        await _login_request(request, login_challenge, lang, want="customer")
     except _Stop as stop:
         return stop.response
 
@@ -166,7 +204,7 @@ async def check_code(
 ):
     lang = pick_language(lang)
     try:
-        await _customer_login_request(request, login_challenge, lang)
+        await _login_request(request, login_challenge, lang, want="customer")
     except _Stop as stop:
         return stop.response
 
@@ -187,4 +225,38 @@ async def check_code(
         return render(request, "email.html", lang, status_code=410, challenge=login_challenge, email=email, error="expired_code")
     if result == "locked":
         return render(request, "email.html", lang, status_code=429, challenge=login_challenge, email=email, error="locked")
-    return await _accept_customer(request, login_challenge, lang, account_id)
+    return await _accept(request, login_challenge, lang, "customer", str(account_id))
+
+
+# --- Dealers: email + password, checked by dealer-hub ---
+
+@router.post("/login/dealer")
+async def dealer_login(
+    request: Request,
+    login_challenge: str = Form(..., max_length=_MAX_CHALLENGE),
+    email: str = Form("", max_length=320),
+    password: str = Form("", max_length=200),
+    lang: str = Form("en", max_length=8),
+):
+    lang = pick_language(lang)
+    try:
+        await _login_request(request, login_challenge, lang, want="dealer")
+    except _Stop as stop:
+        return stop.response
+
+    def again(error: str, status_code: int):
+        return render(request, "dealer.html", lang, status_code=status_code, challenge=login_challenge, email=email, error=error)
+
+    email = email.strip().lower()
+    # bcrypt reads at most 72 bytes; dealer-hub refuses longer ones, so do it here first
+    if not _EMAIL.match(email) or not password or len(password.encode()) > 72:
+        return again("wrong_password", 401)
+    try:
+        dealer = await dealer_hub.dealer_login(email, password, client_ip(request))
+    except dealer_hub.Throttled:
+        return again("dealer_throttled", 429)
+    except dealer_hub.DealerHubUnavailable:
+        return message_page(request, lang, "unavailable", 503)
+    if dealer is None:
+        return again("wrong_password", 401)
+    return await _accept(request, login_challenge, lang, "dealer", dealer["dealer_id"])

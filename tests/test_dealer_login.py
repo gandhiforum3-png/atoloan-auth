@@ -1,0 +1,198 @@
+"""
+Dealer sign-in (email + password, checked by dealer-hub) with Hydra and dealer-hub
+faked, and the dealer-hub client's handling of each answer.
+"""
+import asyncio
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.integrations import dealer_hub
+from app.main import app
+from tests.conftest import ORIGIN
+
+DEALER = {"dealer_id": "DLR-000007", "email": "sam@motors.example", "name": "Sam", "dealership_name": "Sam Motors",
+          "is_admin": False, "must_change_password": False}
+
+
+@pytest.fixture
+def client():
+    return TestClient(app, follow_redirects=False)
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    """dealer-hub faked: state["login"] is what a password check returns (a dict,
+    None for wrong, or an exception), state["dealer"] what a lookup returns."""
+    state = {"login": dict(DEALER), "dealer": dict(DEALER), "seen": []}
+
+    async def dealer_login(email, password, client_ip):
+        state["seen"].append((email, password, client_ip))
+        if isinstance(state["login"], Exception):
+            raise state["login"]
+        return state["login"]
+
+    async def get_dealer(dealer_id):
+        if isinstance(state["dealer"], Exception):
+            raise state["dealer"]
+        return state["dealer"] if state["dealer"] and state["dealer"]["dealer_id"] == dealer_id else None
+
+    monkeypatch.setattr(dealer_hub, "dealer_login", dealer_login)
+    monkeypatch.setattr(dealer_hub, "get_dealer", get_dealer)
+    return state
+
+
+@pytest.fixture
+def dealer_app(fake_hydra):
+    fake_hydra.login["client"] = {"client_id": "dealer-web"}
+    fake_hydra.consent.update(subject="DLR-000007", context={"typ": "dealer"},
+                              client={"client_id": "dealer-web", "skip_consent": True, "audience": ["atoloans-dealer-api"]})
+    return fake_hydra
+
+
+def _post(client, email="Sam@Motors.example", password="correct horse battery", challenge="lc"):
+    return client.post("/login/dealer", data={"login_challenge": challenge, "email": email, "password": password, "lang": "en"},
+                       headers={"Origin": ORIGIN, "X-Real-IP": "203.0.113.9"})
+
+
+def test_dealer_app_gets_the_password_form(client, dealer_app, hub, fake_db):
+    resp = client.get("/login", params={"login_challenge": "lc"})
+    assert resp.status_code == 200 and 'action="/login/dealer"' in resp.text and 'type="password"' in resp.text
+    assert 'action="/login/email"' not in resp.text
+
+
+def test_right_password_accepts_the_dealer(client, dealer_app, hub, fake_db):
+    resp = _post(client)
+    assert resp.status_code == 303 and resp.headers["location"] == "http://hydra/after-login"
+    (_, accepted), = dealer_app.called("accept_login")
+    assert accepted == {"subject": "DLR-000007", "remember_for": 43200, "amr": ["pwd"], "context": {"typ": "dealer"}}
+    assert hub["seen"] == [("sam@motors.example", "correct horse battery", "203.0.113.9")]  # browser IP for the throttle
+
+
+def test_wrong_password(client, dealer_app, hub, fake_db):
+    hub["login"] = None
+    resp = _post(client)
+    assert resp.status_code == 401 and "don&#39;t match an active account" in resp.text
+    assert 'value="sam@motors.example"' in resp.text and "correct horse battery" not in resp.text  # never echo the password
+    assert not dealer_app.called("accept_login")
+
+
+@pytest.mark.parametrize("email,password", [("", "pw"), ("not-an-email", "pw"), ("sam@motors.example", ""),
+                                            ("sam@motors.example", "x" * 73)])
+def test_unusable_input_never_reaches_dealer_hub(client, dealer_app, hub, fake_db, email, password):
+    assert _post(client, email=email, password=password).status_code == 401
+    assert hub["seen"] == []
+
+
+def test_throttled(client, dealer_app, hub, fake_db):
+    hub["login"] = dealer_hub.Throttled()
+    assert _post(client).status_code == 429
+
+
+def test_dealer_hub_down(client, dealer_app, hub, fake_db):
+    hub["login"] = dealer_hub.DealerHubUnavailable()
+    assert _post(client).status_code == 503
+
+
+def test_customer_challenge_cant_be_used_on_the_dealer_form(client, fake_hydra, hub, fake_db):
+    # fake_hydra's login is for customer-web
+    assert _post(client).status_code == 400 and hub["seen"] == []
+
+
+def test_dealer_challenge_cant_be_used_on_the_customer_forms(client, dealer_app, hub, fake_db):
+    resp = client.post("/login/email", data={"login_challenge": "lc", "email": "a@b.example", "lang": "en"}, headers={"Origin": ORIGIN})
+    assert resp.status_code == 400 and fake_db["issued"] == []
+
+
+def test_remembered_dealer_goes_straight_back(client, dealer_app, hub, fake_db):
+    dealer_app.login.update(skip=True, subject="DLR-000007")
+    resp = client.get("/login", params={"login_challenge": "lc"})
+    assert resp.headers["location"] == "http://hydra/after-login"
+
+
+def test_remembered_but_deactivated_dealer_is_refused(client, dealer_app, hub, fake_db):
+    dealer_app.login.update(skip=True, subject="DLR-000007")
+    hub["dealer"] = None
+    resp = client.get("/login", params={"login_challenge": "lc"})
+    assert resp.headers["location"] == "http://app/cb?error=access_denied"
+
+
+def test_remembered_dealer_when_dealer_hub_is_down_is_not_let_in(client, dealer_app, hub, fake_db):
+    dealer_app.login.update(skip=True, subject="DLR-000007")
+    hub["dealer"] = dealer_hub.DealerHubUnavailable()
+    assert client.get("/login", params={"login_challenge": "lc"}).status_code == 503
+    assert not dealer_app.called("accept_login")
+
+
+@pytest.mark.parametrize("is_admin,roles", [(False, ["dealer"]), (True, ["dealer", "admin"])])
+def test_dealer_consent_claims(client, dealer_app, hub, fake_db, is_admin, roles):
+    hub["dealer"]["is_admin"] = is_admin
+    resp = client.get("/consent", params={"consent_challenge": "cc"})
+    assert resp.status_code == 303
+    (_, accepted), = dealer_app.called("accept_consent")
+    assert accepted["audience"] == ["atoloans-dealer-api"]
+    assert accepted["session"]["access_token"] == {"typ": "dealer", "dealer_id": "DLR-000007",
+                                                   "email": "sam@motors.example", "roles": roles}
+    assert accepted["session"]["id_token"]["dealer_id"] == "DLR-000007"
+
+
+def test_deactivated_dealer_gets_no_tokens(client, dealer_app, hub, fake_db):
+    hub["dealer"] = None
+    resp = client.get("/consent", params={"consent_challenge": "cc"})
+    assert resp.headers["location"] == "http://app/cb?error=access_denied"
+
+
+def test_dealer_consent_when_dealer_hub_is_down(client, dealer_app, hub, fake_db):
+    hub["dealer"] = dealer_hub.DealerHubUnavailable()
+    assert client.get("/consent", params={"consent_challenge": "cc"}).status_code == 503
+    assert not dealer_app.called("accept_consent")
+
+
+# --- the dealer-hub client itself ---
+
+def _answer(monkeypatch, status, body=None):
+    seen = {}
+
+    def handler(request):
+        seen["token"], seen["path"] = request.headers.get("x-service-token"), request.url.raw_path.decode()  # as sent
+        return httpx.Response(status, json=body if body is not None else {})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(dealer_hub.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    return seen
+
+
+@pytest.fixture
+def token(monkeypatch):
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "token_to_dealer_hub", "auth-to-dealer-hub")
+
+
+def test_client_sends_its_own_token(monkeypatch, token):
+    seen = _answer(monkeypatch, 200, DEALER)
+    assert asyncio.run(dealer_hub.dealer_login("a@b.example", "pw", "1.2.3.4")) == DEALER
+    assert seen == {"token": "auth-to-dealer-hub", "path": "/internal/auth/dealer-login"}
+
+
+@pytest.mark.parametrize("status,body,outcome", [
+    (401, {"detail": "invalid email or password"}, None),
+    (422, {"detail": []}, None),
+    (429, {"detail": "too many"}, dealer_hub.Throttled),
+    (401, {"detail": "not authorized"}, dealer_hub.DealerHubUnavailable),  # our token refused: not a wrong password
+    (500, {}, dealer_hub.DealerHubUnavailable),
+])
+def test_client_outcomes(monkeypatch, token, status, body, outcome):
+    _answer(monkeypatch, status, body)
+    if outcome is None:
+        assert asyncio.run(dealer_hub.dealer_login("a@b.example", "pw", None)) is None
+    else:
+        with pytest.raises(outcome):
+            asyncio.run(dealer_hub.dealer_login("a@b.example", "pw", None))
+
+
+def test_lookup_escapes_the_dealer_id(monkeypatch, token):
+    seen = _answer(monkeypatch, 404)
+    assert asyncio.run(dealer_hub.get_dealer("../admin")) is None
+    assert seen["path"] == "/internal/auth/dealers/..%2Fadmin"

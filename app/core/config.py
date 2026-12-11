@@ -42,8 +42,17 @@ class Settings(BaseSettings):
     ses_from_email: str = ""
     aws_region: str = "us-east-2"
 
-    # Hydra client ids whose users are customers (email-code sign-in), comma-separated
+    # Hydra client ids whose users are customers (email-code sign-in) / dealers
+    # (email + password, checked by dealer-hub), comma-separated
     customer_clients: str = "customer-web"
+    dealer_clients: str = "dealer-web"
+
+    # dealer-hub-backend: dealer passwords live there until dealer accounts are
+    # redesigned (step 5). TOKEN_TO_DEALER_HUB = dealer-hub's TOKEN_FROM_AUTH
+    # (atoloan/<env>/auth-to-dealer-hub). No SERVICE_TOKEN fallback: dealer-hub
+    # only lets atoloans-auth's own token check passwords.
+    dealer_hub_url: str = "http://localhost:8000"
+    token_to_dealer_hub: str = ""
     # How long a sign-in is remembered (Hydra's login session), in seconds
     login_remember_seconds: int = 12 * 60 * 60
 
@@ -68,6 +77,11 @@ class Settings(BaseSettings):
     @property
     def customer_client_ids(self) -> set[str]:
         return {c.strip() for c in self.customer_clients.split(",") if c.strip()}
+
+    @property
+    def dealer_client_ids(self) -> set[str]:
+        # A client can't be both: customer wins, so a typo can't give customers the dealer form
+        return {c.strip() for c in self.dealer_clients.split(",") if c.strip()} - self.customer_client_ids
 
 
 @lru_cache

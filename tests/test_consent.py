@@ -32,7 +32,7 @@ def test_requested_audience_is_kept(client, fake_hydra, fake_db):
 @pytest.mark.parametrize("change", [
     {"client": {"client_id": "third-party", "skip_consent": False}},  # not one of our apps
     {"context": {}},                                                   # login didn't come from us
-    {"context": {"typ": "dealer"}},                                    # not supported yet
+    {"context": {"typ": "staff"}},                                     # no such kind yet
 ])
 def test_consent_is_refused_unless_first_party_customer(client, fake_hydra, fake_db, change):
     fake_hydra.consent.update(change)

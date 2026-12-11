@@ -34,12 +34,15 @@ def test_unset_placeholders_stop_registration(tmp_path):
 
 
 def test_repo_clients_need_only_env_values():
-    names = {"CUSTOMER_WEB_CLIENT_SECRET", "CUSTOMER_WEB_REDIRECT_URI", "CUSTOMER_WEB_POST_LOGOUT_URI"}
-    clients = hydra_clients.load_clients(env={n: "v" for n in names})
-    customer = clients[0]
-    assert customer["skip_consent"] is True and customer["access_token_strategy"] == "jwt"
-    assert customer["token_endpoint_auth_method"] == "client_secret_basic"
-    assert "implicit" not in customer["grant_types"] and customer["response_types"] == ["code"]
+    names = {f"{app}_{part}" for app in ("CUSTOMER_WEB", "DEALER_WEB") for part in ("CLIENT_SECRET", "REDIRECT_URI", "POST_LOGOUT_URI")}
+    clients = {c["client_id"]: c for c in hydra_clients.load_clients(env={n: "v" for n in names})}
+    assert set(clients) == {"customer-web", "dealer-web"}
+    for c in clients.values():
+        assert c["skip_consent"] is True and c["access_token_strategy"] == "jwt"
+        assert c["token_endpoint_auth_method"] == "client_secret_basic"
+        assert "implicit" not in c["grant_types"] and c["response_types"] == ["code"]
+    # Each app's tokens are for its own API, so a customer token is useless at dealer-hub
+    assert clients["customer-web"]["audience"] != clients["dealer-web"]["audience"]
 
 
 def _keys_admin(existing):
