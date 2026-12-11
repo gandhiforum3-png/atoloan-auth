@@ -25,7 +25,7 @@ per dealership, roles, a second factor: auth plan step 5). atoloans-auth checks 
 dealer-hub's `/internal/auth` routes. Only atoloans-auth's own token (`TOKEN_TO_DEALER_HUB`) may
 call those routes, and dealer-hub throttles failed sign-ins per email and per browser address.
 
-Next in step 2: the services' token library, oauth2-proxy, and the Kubernetes manifests.
+Services check the access tokens with [`client/`](client/README.md) (`atoloans-auth-client`). Next in step 2: oauth2-proxy and the Kubernetes manifests.
 
 ## Tokens
 
@@ -96,6 +96,7 @@ this service 8004, Hydra 4444 (public) and 4445 (admin).
 ```bash
 .venv/bin/python -m pytest -q --ignore=tests/integration   # Hydra and the DB faked (what CI runs)
 .venv/bin/python -m pytest -q                              # + the sign-in code service on local Postgres
+(cd client && pip install -e ".[test]" && python -m pytest -q)   # the services' token library
 HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
   .venv/bin/python scripts/e2e.py                          # real Hydra (+ real dealer-hub), full browser flow
 ```

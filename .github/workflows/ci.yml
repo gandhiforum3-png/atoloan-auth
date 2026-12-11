@@ -24,6 +24,9 @@ jobs:
       - run: pip install -r requirements.txt
       # integration/ needs Postgres with atoloan-backend's schema; unit tests fake Hydra and the DB
       - run: python -m pytest -q --ignore=tests/integration
+      # client/: the token-checking library the other services install
+      - run: pip install -e "./client[test]"
+      - run: cd client && python -m pytest -q
 
   security:
     runs-on: ubuntu-latest

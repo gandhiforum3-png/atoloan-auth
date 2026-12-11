@@ -23,8 +23,12 @@ import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import asyncio
+
 import httpx
 import jwt
+
+from atoloans_auth_client import AuthError, TokenVerifier  # client/ (pip install -e client)
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / ".e2e"
@@ -207,6 +211,22 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
                             audience="atoloans-api", issuer=PUBLIC)
         account_id = psql(f"SELECT id FROM users WHERE email = '{EMAIL}'")
         check("access token: ES256, issuer and audience verify", jwt.get_unverified_header(access)["alg"] == "ES256")
+        principal = asyncio.run(TokenVerifier(issuer=PUBLIC, audience="atoloans-api").verify(access))
+        check("the services' client library accepts it (sub, typ, email, client_id, scopes)",
+              (principal.sub, principal.typ, principal.email, principal.client_id) == (account_id, "customer", EMAIL, CLIENT_ID)
+              and principal.scopes == {"openid", "offline_access", "email"}, principal)
+
+        async def refused(verifier, token):
+            try:
+                await verifier.verify(token)
+                return False
+            except AuthError:
+                return True
+
+        check("the client library refuses the access token for the dealer audience",
+              asyncio.run(refused(TokenVerifier(issuer=PUBLIC, audience="atoloans-dealer-api"), access)))
+        check("the client library refuses a real Hydra ID token, even aimed at its own client id",
+              asyncio.run(refused(TokenVerifier(issuer=PUBLIC, audience=CLIENT_ID), tokens["id_token"])))
         check("access token: sub is the account id, typ and email at the top level",
               claims["sub"] == account_id and claims.get("typ") == "customer" and claims.get("email") == EMAIL and "ext" not in claims,
               {k: claims.get(k) for k in ("sub", "typ", "email", "ext")})
@@ -311,6 +331,9 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
                 check("a dealer token is not valid for the customer API", False)
             except jwt.InvalidAudienceError:
                 check("a dealer token is not valid for the customer API", True)
+            dealer_principal = asyncio.run(TokenVerifier(issuer=PUBLIC, audience="atoloans-dealer-api").verify(dealer_access))
+            check("the client library reads the dealer (dealer_id, roles)",
+                  dealer_principal.dealer_id == DEALER_ID and dealer_principal.roles == {"dealer"} and dealer_principal.typ == "dealer")
             dealer_id_token = response.json()["id_token"]
             check("dealer ID token says password (amr pwd)", jwt.decode(dealer_id_token, options={"verify_signature": False}).get("amr") == ["pwd"])
             psql(f"UPDATE dealer_users SET is_active = false WHERE dealer_id = '{DEALER_ID}'", db="dealerhub")
