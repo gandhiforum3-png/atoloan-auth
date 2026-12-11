@@ -34,8 +34,7 @@ class Settings(BaseSettings):
     # fallbacks below (no Turnstile, logged codes, built-in code key) are refused.
     app_env: str = ""
 
-    # Customer sign-in codes: HMAC key for stored codes. The same value as
-    # atoloan-backend's CUSTOMER_AUTH_SECRET while both can issue codes.
+    # Customer sign-in codes: HMAC key for stored codes.
     customer_auth_secret: str = ""
     turnstile_site_key: str = ""
     turnstile_secret_key: str = ""

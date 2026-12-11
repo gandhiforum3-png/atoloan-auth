@@ -1,7 +1,6 @@
 """
 Sign-in emails via AWS SES. Local dev (no APP_ENV, no sender) logs instead; a
-deployed env without a sender refuses rather than skipping. Same text as
-atoloan-backend's, so customers see one sign-in email whichever service sent it.
+deployed env without a sender refuses rather than skipping.
 """
 import logging
 
