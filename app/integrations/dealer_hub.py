@@ -1,14 +1,16 @@
 """
 dealer-hub-backend's /internal/auth routes: dealer passwords live there until
 dealer accounts are redesigned (auth plan step 5). Called with this service's
-own token (TOKEN_TO_DEALER_HUB; dealer-hub's TOKEN_FROM_AUTH). Dealer-hub
-throttles failed logins per (email, browser IP) and per email.
+token from Hydra (audience atoloans-dealer-api, scope dealers:authenticate).
+Dealer-hub throttles failed logins per (email, browser IP) and per email.
 """
 import logging
 from urllib.parse import quote
 
 import httpx
+from atoloans_auth_client import ServiceTokenError
 
+from app.core import service_auth
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -22,19 +24,23 @@ class Throttled(Exception):
     """Too many failed sign-ins for this email (from this address)."""
 
 
-def _client() -> httpx.AsyncClient:
-    settings = get_settings()
-    return httpx.AsyncClient(
-        base_url=settings.dealer_hub_url.rstrip("/"),
-        headers={"X-Service-Token": settings.token_to_dealer_hub},
-        timeout=10.0,
-    )
+AUDIENCE = "atoloans-dealer-api"
+SCOPES = ("dealers:authenticate",)
+
+
+async def _client() -> httpx.AsyncClient:
+    try:
+        headers = await service_auth.token_source().headers(AUDIENCE, SCOPES)
+    except (ServiceTokenError, ValueError) as exc:  # Hydra refused us, or AUTH_CLIENT_SECRET unset
+        logger.error("no service token for dealer-hub: %s", exc)
+        raise DealerHubUnavailable from exc
+    return httpx.AsyncClient(base_url=get_settings().dealer_hub_url.rstrip("/"), headers=headers, timeout=10.0)
 
 
 async def dealer_login(email: str, password: str, client_ip: str | None) -> dict | None:
     """The dealer for a right password on an active account; None for a wrong one."""
     try:
-        async with _client() as client:
+        async with await _client() as client:
             response = await client.post("/internal/auth/dealer-login",
                                          json={"email": email, "password": password, "client_ip": client_ip})
     except httpx.HTTPError as exc:
@@ -65,7 +71,7 @@ def _detail(response: httpx.Response) -> str | None:
 async def get_dealer(dealer_id: str) -> dict | None:
     """The dealer if still active; None if unknown or deactivated."""
     try:
-        async with _client() as client:
+        async with await _client() as client:
             response = await client.get(f"/internal/auth/dealers/{quote(dealer_id, safe='')}")
     except httpx.HTTPError as exc:
         logger.error("dealer-hub dealer lookup failed: %s", type(exc).__name__)

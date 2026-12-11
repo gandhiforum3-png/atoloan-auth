@@ -50,5 +50,67 @@
     "access_token_strategy": "jwt",
     "skip_consent": true,
     "skip_logout_consent": true
+  },
+  {
+    "client_id": "atoloan-api",
+    "client_name": "atoloan-backend",
+    "client_secret": "${ATOLOAN_API_CLIENT_SECRET}",
+    "token_endpoint_auth_method": "client_secret_basic",
+    "grant_types": [
+      "client_credentials"
+    ],
+    "response_types": [],
+    "scope": "ratesheets:parse ratesheets:ingest",
+    "audience": [
+      "atoloans-rate-sheets"
+    ],
+    "access_token_strategy": "jwt"
+  },
+  {
+    "client_id": "dealer-hub",
+    "client_name": "dealer-hub-backend",
+    "client_secret": "${DEALER_HUB_CLIENT_SECRET}",
+    "token_endpoint_auth_method": "client_secret_basic",
+    "grant_types": [
+      "client_credentials"
+    ],
+    "response_types": [],
+    "scope": "creditunions:read creditunions:write ratesheets:upload loanapplications:read customers:admin users:write softpull:run creditreports:read sessions:revoke",
+    "audience": [
+      "atoloans-api",
+      "atoloans-bank-finder",
+      "atoloans-auth"
+    ],
+    "access_token_strategy": "jwt"
+  },
+  {
+    "client_id": "bank-finder",
+    "client_name": "atoloans-bank-finder",
+    "client_secret": "${BANK_FINDER_CLIENT_SECRET}",
+    "token_endpoint_auth_method": "client_secret_basic",
+    "grant_types": [
+      "client_credentials"
+    ],
+    "response_types": [],
+    "scope": "banknetwork:read",
+    "audience": [
+      "atoloans-dealer-api"
+    ],
+    "access_token_strategy": "jwt"
+  },
+  {
+    "client_id": "atoloans-auth",
+    "client_name": "atoloans-auth",
+    "client_secret": "${ATOLOANS_AUTH_CLIENT_SECRET}",
+    "token_endpoint_auth_method": "client_secret_basic",
+    "grant_types": [
+      "client_credentials"
+    ],
+    "response_types": [],
+    "scope": "dealers:authenticate",
+    "audience": [
+      "atoloans-dealer-api"
+    ],
+    "access_token_strategy": "jwt"
   }
 ]

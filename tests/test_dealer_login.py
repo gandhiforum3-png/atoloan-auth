@@ -155,7 +155,7 @@ def _answer(monkeypatch, status, body=None):
     seen = {}
 
     def handler(request):
-        seen["token"], seen["path"] = request.headers.get("x-service-token"), request.url.raw_path.decode()  # as sent
+        seen["auth"], seen["path"] = request.headers.get("authorization"), request.url.raw_path.decode()  # as sent
         return httpx.Response(status, json=body if body is not None else {})
 
     real = httpx.AsyncClient
@@ -163,17 +163,43 @@ def _answer(monkeypatch, status, body=None):
     return seen
 
 
+class FakeSource:
+    def __init__(self, error=None):
+        self.asked, self.error = [], error
+
+    async def headers(self, audience, scopes):
+        self.asked.append((audience, tuple(scopes)))
+        if self.error:
+            raise self.error
+        return {"Authorization": "Bearer svc-token"}
+
+
 @pytest.fixture
 def token(monkeypatch):
-    from app.core.config import get_settings
+    from app.core import service_auth
 
-    monkeypatch.setattr(get_settings(), "token_to_dealer_hub", "auth-to-dealer-hub")
+    source = FakeSource()
+    monkeypatch.setattr(service_auth, "token_source", lambda: source)
+    return source
 
 
-def test_client_sends_its_own_token(monkeypatch, token):
+def test_client_sends_its_service_token(monkeypatch, token):
     seen = _answer(monkeypatch, 200, DEALER)
     assert asyncio.run(dealer_hub.dealer_login("a@b.example", "pw", "1.2.3.4")) == DEALER
-    assert seen == {"token": "auth-to-dealer-hub", "path": "/internal/auth/dealer-login"}
+    assert seen == {"auth": "Bearer svc-token", "path": "/internal/auth/dealer-login"}
+    assert token.asked == [("atoloans-dealer-api", ("dealers:authenticate",))]
+
+
+@pytest.mark.parametrize("error", [ValueError("no secret"), None])
+def test_no_service_token_means_dealer_hub_is_unavailable(monkeypatch, error):
+    from atoloans_auth_client import ServiceTokenError
+
+    from app.core import service_auth
+
+    source = FakeSource(error=error or ServiceTokenError("token refused: invalid_client"))
+    monkeypatch.setattr(service_auth, "token_source", lambda: source)
+    with pytest.raises(dealer_hub.DealerHubUnavailable):
+        asyncio.run(dealer_hub.dealer_login("a@b.example", "pw", None))
 
 
 @pytest.mark.parametrize("status,body,outcome", [

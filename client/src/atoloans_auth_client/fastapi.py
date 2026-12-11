@@ -9,6 +9,22 @@ FastAPI dependencies for routes that need a signed-in principal.
 
     require_admin = Authenticated(dealer_verifier, typ="dealer", roles={"admin"})
 
+Service-to-service routes (auth plan step 4) take a service token: one Hydra issued to
+another service with the client credentials grant. Name the scope and the callers:
+
+    require_ingest = Authenticated(verifier, service=True, scopes={"ratesheets:ingest"},
+                                   clients={"atoloan-api"})
+
+When dealer-hub calls on a dealer's behalf it also forwards the dealer's own access token
+in X-Dealer-Access-Token; `ActingDealer` checks it and is the only source of dealer_id:
+
+    acting_dealer = ActingDealer(dealer_verifier)        # audience atoloans-dealer-api
+
+    @router.get("/applications/{application_id}/credit-report")
+    async def report(application_id: int,
+                     caller: Principal = Depends(require_reports),
+                     dealer: Principal = Depends(acting_dealer)): ...
+
 The token comes from `Authorization: Bearer …` (service-to-service calls) or, when
 that's absent, `X-Auth-Request-Access-Token` (what ingress-nginx copies from the
 oauth2-proxy gateway's answer). Where it came from doesn't matter for trust: the
@@ -54,11 +70,17 @@ class Authenticated:
         typ: str | None = None,
         roles: Iterable[str] = (),
         scopes: Iterable[str] = (),
+        service: bool = False,
+        clients: Iterable[str] = (),
     ):
+        if service and typ is not None:
+            raise ValueError("a service token has no typ")
         self.verifier = verifier
         self.typ = typ
         self.roles = frozenset(roles)
         self.scopes = frozenset(scopes)
+        self.service = service
+        self.clients = frozenset(clients)
 
     async def __call__(self, request: Request) -> Principal:
         token = _token(request)
@@ -74,6 +96,12 @@ class Authenticated:
         missing = []
         if self.typ is not None and principal.typ != self.typ:
             missing.append(f"typ={self.typ}")
+        # A client credentials token is the client's own: no typ (atoloans-auth sets one only
+        # for people, at consent) and sub == client_id. A person's token never passes.
+        if self.service and not principal.is_service:
+            missing.append("a service token")
+        if self.clients and principal.client_id not in self.clients:
+            missing.append(f"client in {sorted(self.clients)}")
         missing += sorted(f"role={r}" for r in self.roles - principal.roles)
         missing += sorted(f"scope={s}" for s in self.scopes - principal.scopes)
         if missing:
@@ -81,4 +109,38 @@ class Authenticated:
             raise HTTPException(status_code=403, detail="not allowed",
                                 headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
         request.state.principal = principal
+        return principal
+
+
+DEALER_HEADER = "x-dealer-access-token"
+
+
+class ActingDealer:
+    """The dealer a service call is made for: their own access token, forwarded by dealer-hub
+    in X-Dealer-Access-Token beside its service token. Use with a service-token dependency
+    (Authenticated(service=True, clients={"dealer-hub"})): this proves who the dealer is,
+    that one proves which service is asking. 401 if missing or invalid, 403 without `roles`."""
+
+    def __init__(self, dealer_verifier: TokenVerifier, *, roles: Iterable[str] = ()):
+        self.verifier = dealer_verifier
+        self.roles = frozenset(roles)
+
+    async def __call__(self, request: Request) -> Principal:
+        token = (request.headers.get(DEALER_HEADER) or "").strip()
+        if not token:
+            raise _unauthorized()
+        try:
+            principal = await self.verifier.verify(token)
+        except AuthError as exc:
+            logger.info("dealer token refused on %s %s: %s", request.method, request.url.path, exc.reason)
+            raise _unauthorized("invalid_token") from exc
+        except AuthUnavailable as exc:
+            raise HTTPException(status_code=503, detail="sign-in check unavailable") from exc
+        if principal.typ != "dealer" or not principal.dealer_id:
+            logger.info("token for %s is not a dealer's on %s %s", principal.sub, request.method, request.url.path)
+            raise _unauthorized("invalid_token")
+        if self.roles - principal.roles:
+            raise HTTPException(status_code=403, detail="not allowed",
+                                headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
+        request.state.acting_dealer = principal
         return principal

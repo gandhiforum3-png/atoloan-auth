@@ -56,6 +56,11 @@ class Principal:
     expires_at: int = 0
     claims: dict[str, Any] = field(default_factory=dict, repr=False)
 
+    @property
+    def is_service(self) -> bool:
+        """A client credentials token: a service acting as itself, not a person."""
+        return self.typ is None and self.sub == self.client_id
+
     @classmethod
     def from_claims(cls, claims: dict[str, Any]) -> "Principal":
         scopes = claims.get("scp", [])

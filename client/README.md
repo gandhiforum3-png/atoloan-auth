@@ -17,8 +17,41 @@ async def me(principal: Principal = Depends(require_customer)):
 ```
 
 Dealer routes: `TokenVerifier(..., audience="atoloans-dealer-api")` and
-`Authenticated(verifier, typ="dealer")`. For admins, add `roles={"admin"}`. For service-to-service
-calls (step 4), check scopes, e.g. `scopes={"ratesheets:ingest"}`.
+`Authenticated(verifier, typ="dealer")`. For admins, add `roles={"admin"}`.
+
+## Service to service (0.3.0)
+
+Calling another service: get a token from Hydra for that service's audience and only the
+scopes the call needs (client credentials; cached until shortly before it expires).
+
+```python
+from atoloans_auth_client import ServiceTokenSource
+
+tokens = ServiceTokenSource(issuer=settings.auth_issuer, client_id=settings.auth_client_id,
+                            client_secret=settings.auth_client_secret)
+headers = await tokens.headers("atoloans-rate-sheets", ["ratesheets:parse"])
+```
+
+`ServiceTokenError` means Hydra was unreachable or refused this client: the call can't be made.
+
+Accepting calls: name the scope and the callers. `service=True` refuses any person's token
+(a service token has no `typ` and `sub == client_id`).
+
+```python
+require_ingest = Authenticated(verifier, service=True, scopes={"ratesheets:ingest"}, clients={"atoloan-api"})
+```
+
+Acting for a dealer: dealer-hub forwards the dealer's own access token in `X-Dealer-Access-Token`
+beside its service token. `ActingDealer` checks it (audience `atoloans-dealer-api`, `typ` dealer)
+and is the only place `dealer_id` may come from:
+
+```python
+acting_dealer = ActingDealer(dealer_verifier)                 # or ActingDealer(dealer_verifier, roles={"admin"})
+
+@router.post("/findback")
+async def findback(caller: Principal = Depends(require_pull), dealer: Principal = Depends(acting_dealer)):
+    dealer.dealer_id
+```
 
 ## What a token must satisfy
 

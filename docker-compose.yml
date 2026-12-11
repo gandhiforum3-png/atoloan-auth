@@ -45,6 +45,10 @@ services:
       DEALER_WEB_CLIENT_SECRET: ${DEALER_WEB_CLIENT_SECRET:?set it in .env}
       DEALER_WEB_REDIRECT_URI: ${DEALER_WEB_REDIRECT_URI:-http://localhost:4181/oauth2/callback}
       DEALER_WEB_POST_LOGOUT_URI: ${DEALER_WEB_POST_LOGOUT_URI:-http://localhost:5175/}
+      ATOLOAN_API_CLIENT_SECRET: ${ATOLOAN_API_CLIENT_SECRET:?set it in .env}
+      DEALER_HUB_CLIENT_SECRET: ${DEALER_HUB_CLIENT_SECRET:?set it in .env}
+      BANK_FINDER_CLIENT_SECRET: ${BANK_FINDER_CLIENT_SECRET:?set it in .env}
+      ATOLOANS_AUTH_CLIENT_SECRET: ${ATOLOANS_AUTH_CLIENT_SECRET:?set it in .env}
 
   auth:
     build: .
@@ -55,6 +59,9 @@ services:
       PUBLIC_URL: http://localhost:8004
       PGHOST: host.docker.internal
       DEALER_HUB_URL: http://host.docker.internal:8000
+      AUTH_TOKEN_URL: http://hydra:4444/oauth2/token
+      AUTH_JWKS_URL: http://hydra:4444/.well-known/jwks.json
+      AUTH_CLIENT_SECRET: ${ATOLOANS_AUTH_CLIENT_SECRET:?set it in .env}
     ports: ["8004:8000"]
     extra_hosts: ["host.docker.internal:host-gateway"]
 
