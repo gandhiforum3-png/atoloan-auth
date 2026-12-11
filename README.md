@@ -25,7 +25,7 @@ per dealership, roles, a second factor: auth plan step 5). atoloans-auth checks 
 dealer-hub's `/internal/auth` routes. Only atoloans-auth's own token (`TOKEN_TO_DEALER_HUB`) may
 call those routes, and dealer-hub throttles failed sign-ins per email and per browser address.
 
-Services check the access tokens with [`client/`](client/README.md) (`atoloans-auth-client`). Next in step 2: oauth2-proxy and the Kubernetes manifests.
+Services check the access tokens with [`client/`](client/README.md) (`atoloans-auth-client`). Browsers reach them through the gateway below. Next in step 2: the Kubernetes manifests.
 
 ## Tokens
 
@@ -44,6 +44,47 @@ the reverse. Hydra's settings are in `hydra/hydra.yml`:
 
 Accounts are re-checked at every sign-in and every consent. A closed, disabled or deactivated
 account gets no new tokens, even from a browser Hydra remembers.
+
+## Gateway: oauth2-proxy per site
+
+`oauth2-proxy/customer.cfg` and `oauth2-proxy/dealer.cfg` configure oauth2-proxy v7.15.6 as
+each site's backend-for-frontend.
+
+**What it does:**
+- runs the code flow with PKCE against Hydra, server-side;
+- keeps the access, ID and refresh tokens in Redis (Valkey locally);
+- gives the browser only an HttpOnly, `SameSite=Strict` session cookie. Its name is
+  `__Host-atoloans` / `__Host-atoloans-dealer` in AWS.
+
+**On each request:** ingress-nginx asks the proxy's `/oauth2/auth` (`auth-url`).
+- With a session, the answer is 202 with `X-Auth-Request-Access-Token`, which nginx passes
+  on to the service.
+- Without one, the answer is 401: API routes never get a redirect.
+
+The ID token is never forwarded, and services would refuse it.
+
+**Refresh:** the session refreshes the 5-minute access token after 4 minutes. oauth2-proxy
+locks the session while refreshing, so parallel requests never reuse a refresh token. A reused
+one would make Hydra revoke the session.
+
+**Sign-out:** `/oauth2/sign_out` deletes the session and also ends the Hydra session,
+server-side, with the ID token as the hint.
+
+| | Customer | Dealer |
+|---|---|---|
+| Hydra client | `customer-web` | `dealer-web` |
+| Port (local) | 4180 | 4181 |
+| Access-token audience | `atoloans-api` | `atoloans-dealer-api` |
+| API routes (401, no redirect) | `/me`, `/findback`, `/applications…` | everything |
+
+`docker compose up` starts both proxies with Valkey. The end-to-end script runs the customer
+proxy against real Hydra, with `O2P_BIN` and `REDIS_URL` set. It checks:
+- sign-in through the proxy;
+- the cookie's flags;
+- what the service receives in both modes;
+- 401s for API calls;
+- refresh, including 10 requests refreshing at once;
+- that sign-out ends both sessions.
 
 ## Endpoints (this service)
 
@@ -98,6 +139,7 @@ this service 8004, Hydra 4444 (public) and 4445 (admin).
 .venv/bin/python -m pytest -q                              # + the sign-in code service on local Postgres
 (cd client && pip install -e ".[test]" && python -m pytest -q)   # the services' token library
 HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
+  O2P_BIN=/path/to/oauth2-proxy REDIS_URL=redis://localhost:6379 \
   .venv/bin/python scripts/e2e.py                          # real Hydra (+ real dealer-hub), full browser flow
 ```
 

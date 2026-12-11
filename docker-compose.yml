@@ -1,4 +1,5 @@
-# Local stack: Hydra (OpenID Connect provider) + atoloans-auth (its login pages).
+# Local stack: Hydra (OpenID Connect provider) + atoloans-auth (its login pages)
+# + an oauth2-proxy per site (the gateway, sessions in Valkey).
 # Postgres is the one on your machine (atoloan database + a `hydra` database):
 #   createdb -h localhost hydra
 #   cp .env.example .env    # fill in CUSTOMER_WEB_CLIENT_SECRET at least
@@ -6,6 +7,7 @@
 # Then: discovery at http://localhost:4444/.well-known/openid-configuration
 
 x-hydra-image: &hydra-image oryd/hydra:v26.2.0-distroless@sha256:ad53a123ddf869fc23ea74f3d76b47e2966dc52f559e93ab31f81440f4d60c5e
+x-o2p-image: &o2p-image quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
 
 services:
   hydra-migrate:
@@ -55,3 +57,35 @@ services:
       DEALER_HUB_URL: http://host.docker.internal:8000
     ports: ["8004:8000"]
     extra_hosts: ["host.docker.internal:host-gateway"]
+
+  # Session store for both proxies (tokens live here, not in cookies). Valkey is
+  # the BSD-licensed, protocol-compatible Redis fork (ElastiCache supports it too).
+  valkey:
+    image: valkey/valkey:8.1.13-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+    ports: ["127.0.0.1:6379:6379"]
+
+  # The customer site's gateway: http://localhost:4180/oauth2/start?rd=http://localhost:5173/account
+  oauth2-proxy-customer:
+    image: *o2p-image
+    command: --config /etc/oauth2-proxy.cfg
+    depends_on: [hydra, valkey]
+    volumes: ["./oauth2-proxy/customer.cfg:/etc/oauth2-proxy.cfg:ro"]
+    environment:
+      OAUTH2_PROXY_CLIENT_SECRET: ${CUSTOMER_WEB_CLIENT_SECRET:?set it in .env}
+      OAUTH2_PROXY_COOKIE_SECRET: ${CUSTOMER_PROXY_COOKIE_SECRET:?set it in .env}
+      OAUTH2_PROXY_REDIS_CONNECTION_URL: redis://localhost:6379
+      # The issuer must be the same URL the browser uses (it's in every token)
+      OAUTH2_PROXY_OIDC_ISSUER_URL: http://localhost:4444
+    network_mode: host  # so localhost:4444 means the same Hydra to the proxy and the browser
+
+  oauth2-proxy-dealer:
+    image: *o2p-image
+    command: --config /etc/oauth2-proxy.cfg
+    depends_on: [hydra, valkey]
+    volumes: ["./oauth2-proxy/dealer.cfg:/etc/oauth2-proxy.cfg:ro"]
+    environment:
+      OAUTH2_PROXY_CLIENT_SECRET: ${DEALER_WEB_CLIENT_SECRET:?set it in .env}
+      OAUTH2_PROXY_COOKIE_SECRET: ${DEALER_PROXY_COOKIE_SECRET:?set it in .env}
+      OAUTH2_PROXY_REDIS_CONNECTION_URL: redis://localhost:6379
+      OAUTH2_PROXY_OIDC_ISSUER_URL: http://localhost:4444
+    network_mode: host

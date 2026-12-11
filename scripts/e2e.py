@@ -9,6 +9,10 @@ Needs local Postgres with atoloan-backend's schema (users, customer_login_codes)
 dealer-hub's database (dealerhub). Without DEALER_HUB_DIR the dealer part is skipped.
 Starts Hydra (on a throwaway database, hydra_e2e), atoloans-auth and dealer-hub on
 spare ports (9444/9445, 9004, 9100), and cleans up the rows, database and processes it made.
+
+With O2P_BIN (oauth2-proxy v7.15.6) and REDIS_URL set, it also signs in through the
+customer oauth2-proxy (oauth2-proxy/customer.cfg, on 9180) and checks what a service
+behind it receives, token refresh (also under concurrent requests) and sign-out.
 """
 import base64
 import hashlib
@@ -39,6 +43,21 @@ CLIENT_ID, CLIENT_SECRET = "e2e-customer", secrets.token_urlsafe(24)
 DEALER_CLIENT_ID, DEALER_CLIENT_SECRET = "e2e-dealer", secrets.token_urlsafe(24)
 DEALER_HUB_DIR = os.environ.get("DEALER_HUB_DIR")
 DEALER_HUB = "http://127.0.0.1:9100"
+O2P_BIN, REDIS_URL = os.environ.get("O2P_BIN"), os.environ.get("REDIS_URL")
+PROXY, ECHO = "http://localhost:9180", "http://127.0.0.1:9801"
+ECHO_SERVER = """
+import json, socketserver, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Echo(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"path": self.path, "headers": dict(self.headers)}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+class Server(HTTPServer):
+    server_bind = socketserver.TCPServer.server_bind  # skip HTTPServer's reverse-DNS lookup, which can hang
+Server(("127.0.0.1", 9801), Echo).serve_forever()
+"""
 AUTH_TO_DEALER_HUB = secrets.token_urlsafe(24)
 DEALER_ID, DEALER_EMAIL, DEALER_PASSWORD = f"DLR-E2E{secrets.randbelow(10**6):06d}", f"e2e-dealer-{uuid.uuid4().hex[:8]}@example.com", secrets.token_urlsafe(18)
 REDIRECT_URI, POST_LOGOUT_URI = "http://127.0.0.1:9799/callback", "http://127.0.0.1:9799/signed-out"
@@ -110,6 +129,19 @@ def token(data, client=(CLIENT_ID, CLIENT_SECRET)):
     return httpx.post(f"{PUBLIC}/oauth2/token", data=data, auth=client)
 
 
+def enter_code(browser, page, stop_at=(REDIRECT_URI, POST_LOGOUT_URI)):
+    """On the login page: email -> code -> back through Hydra; returns follow()'s (url, page)."""
+    login_challenge = form_value(page.text, "login_challenge")
+    response = browser.post(f"{AUTH}/login/email", data={"login_challenge": login_challenge, "email": EMAIL, "lang": "en"},
+                            headers={"Origin": AUTH})
+    code = latest_code()
+    response = browser.post(f"{AUTH}/login/code", data={"login_challenge": login_challenge, "email": EMAIL, "code": code, "lang": "en"},
+                            headers={"Origin": AUTH})
+    if response.status_code != 303:
+        return response.url, response
+    return follow(browser, response.headers["location"], stop_at=stop_at)
+
+
 def sign_in(browser):
     """The interactive sign-in: authorize -> login page -> code -> consent -> callback.
     Returns (callback query, code_verifier, nonce)."""
@@ -177,6 +209,8 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
                                           stdout=open(WORK / "dealer-hub.log", "w"), stderr=subprocess.STDOUT))
         procs.append(subprocess.Popen([str(ROOT / ".venv/bin/uvicorn"), "app.main:app", "--port", "9004"], cwd=ROOT, env=auth_env,
                                       stdout=open(WORK / "auth.log", "w"), stderr=subprocess.STDOUT))
+        if O2P_BIN and REDIS_URL:
+            procs.append(subprocess.Popen([sys.executable, "-c", ECHO_SERVER], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
         wait_for(f"{ADMIN}/health/ready")
         wait_for(f"{AUTH}/health")
         if DEALER_HUB_DIR:
@@ -187,7 +221,7 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
         httpx.post(f"{ADMIN}/admin/clients", json={
             "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "token_endpoint_auth_method": "client_secret_basic",
             "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
-            "scope": "openid offline_access email", "audience": ["atoloans-api"], "redirect_uris": [REDIRECT_URI],
+            "scope": "openid offline_access email", "audience": ["atoloans-api"], "redirect_uris": [REDIRECT_URI, f"{PROXY}/oauth2/callback"],
             "post_logout_redirect_uris": [POST_LOGOUT_URI], "access_token_strategy": "jwt",
             "skip_consent": True, "skip_logout_consent": True,
         }).raise_for_status()
@@ -347,6 +381,72 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
                 for f in ("auth.log", "dealer-hub.log", "hydra.log")))
         else:
             print("SKIP dealer sign-in (set DEALER_HUB_DIR)")
+
+        # --- 8. The customer site's oauth2-proxy (the BFF) ---
+        if O2P_BIN and REDIS_URL:
+            proxy_env = {**os.environ,
+                         "OAUTH2_PROXY_OIDC_ISSUER_URL": PUBLIC, "OAUTH2_PROXY_CLIENT_ID": CLIENT_ID,
+                         "OAUTH2_PROXY_CLIENT_SECRET": CLIENT_SECRET,
+                         "OAUTH2_PROXY_COOKIE_SECRET": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+                         "OAUTH2_PROXY_REDIRECT_URL": f"{PROXY}/oauth2/callback", "OAUTH2_PROXY_HTTP_ADDRESS": "127.0.0.1:9180",
+                         "OAUTH2_PROXY_UPSTREAMS": f"{ECHO}/", "OAUTH2_PROXY_REDIS_CONNECTION_URL": REDIS_URL,
+                         "OAUTH2_PROXY_COOKIE_REFRESH": "3s", "OAUTH2_PROXY_WHITELIST_DOMAINS": "localhost:9180",
+                         "OAUTH2_PROXY_BACKEND_LOGOUT_URL": f"{PUBLIC}/oauth2/sessions/logout?id_token_hint={{id_token}}"}
+            procs.append(subprocess.Popen([O2P_BIN, "--config", str(ROOT / "oauth2-proxy/customer.cfg")], env=proxy_env,
+                                          stdout=open(WORK / "oauth2-proxy.log", "w"), stderr=subprocess.STDOUT))
+            wait_for(f"{PROXY}/ping")
+            site = httpx.Client(timeout=20)
+            verifier = TokenVerifier(issuer=PUBLIC, audience="atoloans-api")
+
+            response = httpx.get(f"{PROXY}/me")
+            check("proxy: an API call without a session gets 401, not a redirect", response.status_code == 401, response.status_code)
+            url, page = follow(site, f"{PROXY}/account", stop_at=())
+            check("proxy: a page visit without a session goes to the login page", url.startswith(f"{AUTH}/login?"), url[:120])
+            url, page = enter_code(site, page, stop_at=())
+            echoed = page.json() if page is not None and page.headers.get("content-type") == "application/json" else {}
+            check("proxy: after sign-in the browser is back on the page it asked for", echoed.get("path") == "/account", url[:120])
+            cookie = next((c for c in site.cookies.jar if c.name == "atoloans_session"), None)
+            flags = {k.lower(): v for k, v in (cookie._rest if cookie else {}).items()}  # attributes the jar kept
+            check("proxy: session cookie is HttpOnly and SameSite=Strict, and holds no token (Redis does)",
+                  cookie is not None and "httponly" in flags and (flags.get("samesite") or "").lower() == "strict"
+                  and len(cookie.value) < 400, (flags, len(cookie.value) if cookie else None))
+            forwarded = echoed.get("headers", {})
+            access_header = forwarded.get("X-Forwarded-Access-Token", "")
+            principal = asyncio.run(verifier.verify(access_header)) if access_header else None
+            check("proxy: the service receives a valid access token (reverse-proxy mode)",
+                  principal is not None and principal.email == EMAIL and principal.typ == "customer")
+            check("proxy: no ID token is passed as Authorization", "Authorization" not in forwarded, list(forwarded))
+
+            auth = site.get(f"{PROXY}/oauth2/auth")
+            first = auth.headers.get("x-auth-request-access-token", "")
+            check("proxy: /oauth2/auth (nginx auth_request) answers 202 with the access token",
+                  auth.status_code == 202 and asyncio.run(verifier.verify(first)).sub == principal.sub, auth.status_code)
+            check("proxy: /oauth2/auth without a session is 401", httpx.get(f"{PROXY}/oauth2/auth").status_code == 401)
+
+            time.sleep(4)  # past cookie_refresh (3s in this test)
+            refreshed = site.get(f"{PROXY}/oauth2/auth").headers.get("x-auth-request-access-token", "")
+            check("proxy: the session refreshes to a new access token", refreshed and asyncio.run(verifier.verify(refreshed)).claims["jti"]
+                  != asyncio.run(verifier.verify(first)).claims["jti"])
+
+            time.sleep(4)
+            import concurrent.futures
+            cookies = dict(site.cookies)
+            with concurrent.futures.ThreadPoolExecutor(10) as pool:
+                statuses = list(pool.map(lambda _: httpx.get(f"{PROXY}/oauth2/auth", cookies=cookies).status_code, range(10)))
+            check("proxy: 10 requests refreshing at once all succeed", statuses == [202] * 10, statuses)
+            time.sleep(4)
+            after = site.get(f"{PROXY}/oauth2/auth")
+            check("proxy: the session survives concurrent refreshes (no refresh-token reuse)",
+                  after.status_code == 202 and asyncio.run(verifier.verify(after.headers["x-auth-request-access-token"])), after.status_code)
+
+            site.get(f"{PROXY}/oauth2/sign_out")
+            check("proxy: after sign-out /oauth2/auth is 401", site.get(f"{PROXY}/oauth2/auth").status_code == 401)
+            url, page = follow(site, authorize_url(pkce()[1], secrets.token_urlsafe(16), secrets.token_urlsafe(16)))
+            check("proxy: sign-out also ended the Hydra session (login form again)", url.startswith(f"{AUTH}/login?"), url[:120])
+            o2p_log = (WORK / "oauth2-proxy.log").read_text()
+            check("proxy: no tokens or secrets in its log", CLIENT_SECRET not in o2p_log and first not in o2p_log and refreshed not in o2p_log)
+        else:
+            print("SKIP oauth2-proxy (set O2P_BIN and REDIS_URL)")
 
         log = (WORK / "auth.log").read_text()
         check("no token or code values in the auth service log", CLIENT_SECRET not in log and access not in log)

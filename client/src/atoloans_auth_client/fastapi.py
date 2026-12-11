@@ -9,7 +9,11 @@ FastAPI dependencies for routes that need a signed-in principal.
 
     require_admin = Authenticated(dealer_verifier, typ="dealer", roles={"admin"})
 
-The token comes from `Authorization: Bearer …` (what the gateway forwards).
+The token comes from `Authorization: Bearer …` (service-to-service calls) or, when
+that's absent, `X-Auth-Request-Access-Token` (what ingress-nginx copies from the
+oauth2-proxy gateway's answer). Where it came from doesn't matter for trust: the
+token itself is verified either way.
+
 Errors follow RFC 6750: 401 with `WWW-Authenticate: Bearer error="invalid_token"`
 for a missing or bad token, 403 `insufficient_scope` for a valid token that
 lacks the type, role or scope the route needs, 503 if the keys can't be fetched.
@@ -30,6 +34,16 @@ def _unauthorized(error: str | None = None) -> HTTPException:
     return HTTPException(status_code=401, detail="not authenticated", headers={"WWW-Authenticate": challenge})
 
 
+GATEWAY_HEADER = "x-auth-request-access-token"
+
+
+def _token(request: Request) -> str | None:
+    scheme, _, credentials = (request.headers.get("authorization") or "").partition(" ")
+    if scheme.lower() == "bearer" and credentials.strip():
+        return credentials.strip()
+    return (request.headers.get(GATEWAY_HEADER) or "").strip() or None
+
+
 class Authenticated:
     """A route dependency returning the Principal, or raising 401 / 403 / 503."""
 
@@ -47,11 +61,11 @@ class Authenticated:
         self.scopes = frozenset(scopes)
 
     async def __call__(self, request: Request) -> Principal:
-        scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
-        if scheme.lower() != "bearer" or not token.strip():
+        token = _token(request)
+        if token is None:
             raise _unauthorized()  # no error code when no credentials were sent (RFC 6750 §3.1)
         try:
-            principal = await self.verifier.verify(token.strip())
+            principal = await self.verifier.verify(token)
         except AuthError as exc:
             logger.info("token refused on %s %s: %s", request.method, request.url.path, exc.reason)
             raise _unauthorized("invalid_token") from exc

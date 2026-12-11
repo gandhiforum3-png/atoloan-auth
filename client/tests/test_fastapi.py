@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from atoloans_auth_client import Principal, TokenVerifier
 from atoloans_auth_client.fastapi import Authenticated
-from tests.test_verifier import AUDIENCE, ISSUER, Issuer
+from tests.test_verifier import AUDIENCE, ISSUER, Issuer, _es256
 
 
 @pytest.fixture
@@ -41,7 +41,22 @@ def test_valid_token(client, issuer):
     assert client.get("/me", headers=_bearer(issuer.token())).json() == {"sub": "7"}
 
 
-@pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer "}, {"Authorization": "Bearer"}])
+def test_token_from_the_gateway_header(client, issuer):
+    assert client.get("/me", headers={"X-Auth-Request-Access-Token": issuer.token()}).json() == {"sub": "7"}
+
+
+def test_bearer_wins_over_the_gateway_header(client, issuer):
+    resp = client.get("/me", headers={**_bearer(issuer.token(aud=["elsewhere"])), "X-Auth-Request-Access-Token": issuer.token()})
+    assert resp.status_code == 401  # the Authorization header is what was checked
+
+
+def test_a_forged_gateway_header_is_still_verified(client, issuer):
+    resp = client.get("/me", headers={"X-Auth-Request-Access-Token": issuer.token(key=_es256())})
+    assert resp.status_code == 401
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer "}, {"Authorization": "Bearer"},
+                                     {"X-Auth-Request-Access-Token": "  "}])
 def test_no_credentials(client, headers):
     resp = client.get("/me", headers=headers)
     assert resp.status_code == 401 and resp.headers["www-authenticate"] == "Bearer"

@@ -43,12 +43,15 @@ calls (step 4), check scopes, e.g. `scopes={"ratesheets:ingest"}`.
 
 | Situation | Response |
 |---|---|
-| No `Authorization: Bearer` header | 401, `WWW-Authenticate: Bearer` |
+| No token in either header | 401, `WWW-Authenticate: Bearer` |
 | Bad, forged, expired or wrong-audience token | 401, `WWW-Authenticate: Bearer error="invalid_token"`. The reason is logged, never returned |
 | Valid token without the route's `typ`, role or scope | 403, `error="insufficient_scope"` |
 | The issuer's keys can't be fetched | 503 |
 
-Cookies are never read: the gateway (oauth2-proxy) forwards the token as a bearer header.
+The token is read from `Authorization: Bearer …`, used by service-to-service calls. Without
+that header, it's read from `X-Auth-Request-Access-Token`, the header ingress-nginx copies from
+the oauth2-proxy gateway's answer. The header isn't a trust boundary, because the token is
+verified either way. Cookies are never read.
 
 ## Tests
 
