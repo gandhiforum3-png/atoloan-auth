@@ -1,0 +1,69 @@
+"""
+atoloans-auth: the login, consent and logout provider for Ory Hydra.
+
+Hydra (OpenID Connect provider: /oauth2/auth, /oauth2/token, JWKS, discovery)
+sends browsers here to sign in; this service decides who they are and tells
+Hydra over its admin API. See README.md for the whole flow.
+"""
+import logging
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.api.consent import router as consent_router
+from app.api.health import router as health_router
+from app.api.login import router as login_router
+from app.core.config import get_settings
+
+logging.basicConfig(level=logging.INFO)
+
+settings = get_settings()
+
+_docs = settings.enable_docs
+app = FastAPI(
+    title="Atoloans Auth",
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
+)
+
+_TURNSTILE = "https://challenges.cloudflare.com"
+_CSP = "; ".join([
+    "default-src 'self'",
+    f"script-src 'self' {_TURNSTILE}",
+    f"frame-src {_TURNSTILE}",
+    "style-src 'self'",
+    "img-src 'self' data:",
+    f"connect-src 'self' {_TURNSTILE}",
+    # No form-action: Chrome applies it to the redirects after a post, and a
+    # sign-in deliberately redirects to Hydra and then to the app's callback.
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "object-src 'none'",
+])
+
+
+@app.middleware("http")
+async def guards(request: Request, call_next):
+    """CSRF: the forms only post from this service's own pages, and browsers always
+    send Origin on a POST. Every page carries a one-time challenge in its URL, so
+    no Referer leaves it, nothing is cached, and it can't be framed (clickjacking)."""
+    if request.method == "POST" and request.headers.get("origin") != settings.public_origin:
+        return PlainTextResponse("cross-origin request blocked", status_code=403)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = _CSP
+    if settings.public_url.startswith("https://"):
+        response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+    return response
+
+
+app.mount("/static", StaticFiles(directory=str(Path(__file__).resolve().parent / "static")), name="static")
+app.include_router(health_router)
+app.include_router(login_router)
+app.include_router(consent_router)

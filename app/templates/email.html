@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ t.title }}</h1>
+<p class="lead">{{ t.email_lead }}</p>
+{% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
+<form method="post" action="/login/email">
+  <input type="hidden" name="login_challenge" value="{{ challenge }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <label for="email">{{ t.email_label }}</label>
+  <input id="email" name="email" type="email" autocomplete="email" inputmode="email" required maxlength="320"
+         value="{{ email or '' }}" {% if error %}aria-invalid="true"{% endif %} autofocus>
+  {% if turnstile_site_key %}
+  <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}" data-action="login"></div>
+  {% endif %}
+  <button type="submit">{{ t.send_code }}</button>
+</form>
+<p class="switch"><a href="/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ 'en' if lang == 'es' else 'es' }}">{{ t.switch_language }}</a></p>
+{% if turnstile_site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
+{% endblock %}

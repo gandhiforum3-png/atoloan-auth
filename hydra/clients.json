@@ -1,0 +1,17 @@
+[
+  {
+    "client_id": "customer-web",
+    "client_name": "Atoloans",
+    "client_secret": "${CUSTOMER_WEB_CLIENT_SECRET}",
+    "token_endpoint_auth_method": "client_secret_basic",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"],
+    "scope": "openid offline_access email",
+    "audience": ["atoloans-api"],
+    "redirect_uris": ["${CUSTOMER_WEB_REDIRECT_URI}"],
+    "post_logout_redirect_uris": ["${CUSTOMER_WEB_POST_LOGOUT_URI}"],
+    "access_token_strategy": "jwt",
+    "skip_consent": true,
+    "skip_logout_consent": true
+  }
+]

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{% block title %}{{ t.title }}{% endblock %} · Atoloans</title>
+  <link rel="stylesheet" href="/static/auth.css">
+</head>
+<body>
+  <main class="card">
+    <p class="brand">Atoloans</p>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

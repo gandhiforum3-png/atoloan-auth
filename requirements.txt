@@ -1,0 +1,23 @@
+# Pinned to the versions atoloan-backend runs where shared — bump deliberately and run `pip-audit -r requirements.txt`
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+sqlalchemy==2.0.52
+asyncpg==0.31.0
+# SQLAlchemy's asyncio extension needs it; not pulled in automatically on every platform
+greenlet==3.5.3
+pydantic==2.12.5
+pydantic-settings==2.15.0
+# Hydra admin API, Cloudflare Turnstile
+httpx==0.28.1
+# Login pages (server-rendered forms)
+jinja2==3.1.6
+python-multipart==0.0.34
+# SES sign-in code email
+boto3==1.43.93
+# transitive (boto3/httpx) — pinned past PYSEC-2026-4175..4177
+urllib3==2.8.0
+# tests (and scripts/e2e.py: checks the issued JWTs against Hydra's JWKS)
+pyjwt[crypto]==2.15.1
+pytest==9.1.1
+pytest-asyncio==1.4.0
+python-dotenv==1.2.3
