@@ -106,9 +106,8 @@ a strict CSP, no framing. Form posts are refused unless `Origin` is this service
 ## Database
 
 The shared atoloan PostgreSQL: reads and writes `users` and `customer_login_codes`, whose
-schema atoloan-backend owns (`scripts/run_migrations.py`). Codes are the same as
-atoloan-backend's (same table, same limits), so both can sign customers in during the
-switch-over. Hydra keeps its own data in a separate database (`hydra`).
+schema atoloan-backend owns (`scripts/run_migrations.py`). This service is the only one that
+issues and checks sign-in codes. Hydra keeps its own data in a separate database (`hydra`).
 
 ## Local development
 
@@ -167,7 +166,7 @@ HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
 | `HYDRA_ADMIN_URL` | http://localhost:4445 | Hydra admin API (never exposed outside the cluster) |
 | `PUBLIC_URL` | http://localhost:8004 | this service's origin (CSRF check, Turnstile hostname) |
 | `APP_ENV` | — | dev / uat / prod; empty = local fallbacks |
-| `CUSTOMER_AUTH_SECRET` | — | HMAC key for stored codes; same as atoloan-backend's |
+| `CUSTOMER_AUTH_SECRET` | — | HMAC key for stored sign-in codes |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | — | Cloudflare Turnstile on the email step |
 | `SES_FROM_EMAIL` / `AWS_REGION` | — / us-east-2 | sign-in code email |
 | `CUSTOMER_CLIENTS` | customer-web | Hydra clients whose users sign in with an email code |

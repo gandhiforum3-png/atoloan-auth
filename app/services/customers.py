@@ -7,10 +7,9 @@ email per 24h across all codes (so new codes can't buy fresh guesses). Stored as
 an HMAC keyed by CUSTOMER_AUTH_SECRET, so a database leak can't be brute-forced
 offline.
 
-Moved from atoloan-backend's customer_auth.py, on the same customer_login_codes
-and users tables (schema owned by atoloan-backend), so a code issued by either
-service counts against the same limits while both sign customers in. Sessions
-are Hydra's now, so there is no customer_sessions row.
+Moved from atoloan-backend's customer_auth.py, on the customer_login_codes and
+users tables (schema owned by atoloan-backend). This service alone issues and
+checks codes now. Sessions are Hydra's, so there is no customer_sessions row.
 """
 import hashlib
 import hmac
