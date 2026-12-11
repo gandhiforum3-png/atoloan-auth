@@ -1,12 +1,14 @@
 """
-End to end against a real Hydra: a customer signs in with an emailed code through
-the OpenID Connect authorization code flow with PKCE, and the tokens check out.
+End to end against a real Hydra: a customer signs in with an emailed code, and a
+dealer with a password checked by the real dealer-hub, through the OpenID Connect
+authorization code flow with PKCE, and the tokens check out.
 
-    HYDRA_BIN=/path/to/hydra .venv/bin/python scripts/e2e.py
+    HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend .venv/bin/python scripts/e2e.py
 
-Needs local Postgres with atoloan-backend's schema (users, customer_login_codes).
-Starts Hydra (on a throwaway database, hydra_e2e) and atoloans-auth on spare ports
-(9444/9445, 9004), and cleans up the rows, database and processes it made.
+Needs local Postgres with atoloan-backend's schema (users, customer_login_codes) and
+dealer-hub's database (dealerhub). Without DEALER_HUB_DIR the dealer part is skipped.
+Starts Hydra (on a throwaway database, hydra_e2e), atoloans-auth and dealer-hub on
+spare ports (9444/9445, 9004, 9100), and cleans up the rows, database and processes it made.
 """
 import base64
 import hashlib
@@ -30,6 +32,11 @@ HYDRA_BIN = os.environ.get("HYDRA_BIN") or shutil.which("hydra")
 DB = "hydra_e2e"
 PUBLIC, ADMIN, AUTH = "http://localhost:9444", "http://127.0.0.1:9445", "http://localhost:9004"
 CLIENT_ID, CLIENT_SECRET = "e2e-customer", secrets.token_urlsafe(24)
+DEALER_CLIENT_ID, DEALER_CLIENT_SECRET = "e2e-dealer", secrets.token_urlsafe(24)
+DEALER_HUB_DIR = os.environ.get("DEALER_HUB_DIR")
+DEALER_HUB = "http://127.0.0.1:9100"
+AUTH_TO_DEALER_HUB = secrets.token_urlsafe(24)
+DEALER_ID, DEALER_EMAIL, DEALER_PASSWORD = f"DLR-E2E{secrets.randbelow(10**6):06d}", f"e2e-dealer-{uuid.uuid4().hex[:8]}@example.com", secrets.token_urlsafe(18)
 REDIRECT_URI, POST_LOGOUT_URI = "http://127.0.0.1:9799/callback", "http://127.0.0.1:9799/signed-out"
 EMAIL = f"e2e-auth-{uuid.uuid4().hex[:8]}@example.com"
 failures = 0
@@ -62,8 +69,8 @@ def pkce():
     return verifier, challenge
 
 
-def authorize_url(challenge, state, nonce, **extra):
-    params = {"response_type": "code", "client_id": CLIENT_ID, "redirect_uri": REDIRECT_URI,
+def authorize_url(challenge, state, nonce, client_id=CLIENT_ID, **extra):
+    params = {"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT_URI,
               "scope": "openid offline_access email", "state": state, "nonce": nonce,
               "code_challenge": challenge, "code_challenge_method": "S256", **extra}
     return f"{PUBLIC}/oauth2/auth?{urlencode({k: v for k, v in params.items() if v is not None})}"
@@ -95,8 +102,8 @@ def latest_code():
     return None
 
 
-def token(data, **auth):
-    return httpx.post(f"{PUBLIC}/oauth2/token", data=data, auth=(CLIENT_ID, CLIENT_SECRET), **auth)
+def token(data, client=(CLIENT_ID, CLIENT_SECRET)):
+    return httpx.post(f"{PUBLIC}/oauth2/token", data=data, auth=client)
 
 
 def sign_in(browser):
@@ -153,11 +160,23 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             [HYDRA_BIN, "serve", "all", "--dev", "--sqa-opt-out", "-c", str(ROOT / "hydra" / "hydra.yml"), "-c", str(WORK / "hydra-e2e.yml")],
             env=env, stdout=open(WORK / "hydra.log", "w"), stderr=subprocess.STDOUT))
         auth_env = {**os.environ, "HYDRA_ADMIN_URL": ADMIN, "PUBLIC_URL": AUTH, "APP_ENV": "", "CUSTOMER_CLIENTS": CLIENT_ID,
-                    "TURNSTILE_SECRET_KEY": "", "TURNSTILE_SITE_KEY": "", "SES_FROM_EMAIL": ""}
+                    "TURNSTILE_SECRET_KEY": "", "TURNSTILE_SITE_KEY": "", "SES_FROM_EMAIL": "",
+                    "DEALER_CLIENTS": DEALER_CLIENT_ID, "DEALER_HUB_URL": DEALER_HUB, "TOKEN_TO_DEALER_HUB": AUTH_TO_DEALER_HUB}
+        if DEALER_HUB_DIR:
+            hub = Path(DEALER_HUB_DIR).resolve()
+            password_hash = subprocess.run([str(hub / ".venv/bin/python"), "-c", "import bcrypt,sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())",
+                                            DEALER_PASSWORD], capture_output=True, text=True, check=True).stdout.strip()
+            psql(f"INSERT INTO dealer_users (dealer_id, email, password_hash, name, dealership_name) "
+                 f"VALUES ('{DEALER_ID}', '{DEALER_EMAIL}', '{password_hash}', 'E2E Dealer', 'E2E Motors')", db="dealerhub")
+            procs.append(subprocess.Popen([str(hub / ".venv/bin/uvicorn"), "app.main:app", "--port", "9100"], cwd=hub,
+                                          env={**os.environ, "TOKEN_FROM_AUTH": AUTH_TO_DEALER_HUB},
+                                          stdout=open(WORK / "dealer-hub.log", "w"), stderr=subprocess.STDOUT))
         procs.append(subprocess.Popen([str(ROOT / ".venv/bin/uvicorn"), "app.main:app", "--port", "9004"], cwd=ROOT, env=auth_env,
                                       stdout=open(WORK / "auth.log", "w"), stderr=subprocess.STDOUT))
         wait_for(f"{ADMIN}/health/ready")
         wait_for(f"{AUTH}/health")
+        if DEALER_HUB_DIR:
+            wait_for(f"{DEALER_HUB}/hello")  # dealer-hub's liveness route
 
         keys_env = {**os.environ, "HYDRA_ADMIN_URL": ADMIN}
         subprocess.run([sys.executable, str(ROOT / "scripts/hydra_keys.py")], env=keys_env, check=True, capture_output=True)
@@ -165,6 +184,13 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "token_endpoint_auth_method": "client_secret_basic",
             "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
             "scope": "openid offline_access email", "audience": ["atoloans-api"], "redirect_uris": [REDIRECT_URI],
+            "post_logout_redirect_uris": [POST_LOGOUT_URI], "access_token_strategy": "jwt",
+            "skip_consent": True, "skip_logout_consent": True,
+        }).raise_for_status()
+        httpx.post(f"{ADMIN}/admin/clients", json={
+            "client_id": DEALER_CLIENT_ID, "client_secret": DEALER_CLIENT_SECRET, "token_endpoint_auth_method": "client_secret_basic",
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+            "scope": "openid offline_access email", "audience": ["atoloans-dealer-api"], "redirect_uris": [REDIRECT_URI],
             "post_logout_redirect_uris": [POST_LOGOUT_URI], "access_token_strategy": "jwt",
             "skip_consent": True, "skip_logout_consent": True,
         }).raise_for_status()
@@ -254,6 +280,51 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
         url, page = follow(browser, authorize_url(pkce()[1], secrets.token_urlsafe(16), secrets.token_urlsafe(16)))
         check("after logout the login form is shown again", url.startswith(f"{AUTH}/login?") and page is not None and page.status_code == 200, url[:120])
 
+        # --- 7. A dealer signs in with a password checked by dealer-hub ---
+        if DEALER_HUB_DIR:
+            dealer_browser = httpx.Client(timeout=20)
+            verifier, challenge = pkce()
+            state, nonce = secrets.token_urlsafe(16), secrets.token_urlsafe(16)
+            url, page = follow(dealer_browser, authorize_url(challenge, state, nonce, client_id=DEALER_CLIENT_ID))
+            check("dealer app gets the password form", page is not None and 'action="/login/dealer"' in page.text, url[:120])
+            login_challenge = form_value(page.text, "login_challenge")
+            response = dealer_browser.post(f"{AUTH}/login/dealer", headers={"Origin": AUTH}, data={
+                "login_challenge": login_challenge, "email": DEALER_EMAIL, "password": "wrong-password-123", "lang": "en"})
+            check("a wrong dealer password is refused", response.status_code == 401, response.status_code)
+            response = dealer_browser.post(f"{AUTH}/login/dealer", headers={"Origin": AUTH}, data={
+                "login_challenge": login_challenge, "email": DEALER_EMAIL.upper(), "password": DEALER_PASSWORD, "lang": "en"})
+            check("the right dealer password signs in", response.status_code == 303, response.status_code)
+            url, _ = follow(dealer_browser, response.headers["location"])
+            query = parse_qs(urlsplit(url).query)
+            response = token({"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": REDIRECT_URI,
+                              "code_verifier": verifier}, client=(DEALER_CLIENT_ID, DEALER_CLIENT_SECRET))
+            check("dealer code exchanged for tokens", response.status_code == 200, response.text[:200])
+            dealer_access = response.json()["access_token"]
+            dealer_claims = jwt.decode(dealer_access, jwks.get_signing_key_from_jwt(dealer_access).key, algorithms=["ES256"],
+                                       audience="atoloans-dealer-api", issuer=PUBLIC)
+            check("dealer access token: sub, typ, dealer_id, roles, own audience",
+                  dealer_claims["sub"] == DEALER_ID and dealer_claims.get("typ") == "dealer" and dealer_claims.get("dealer_id") == DEALER_ID
+                  and dealer_claims.get("roles") == ["dealer"] and dealer_claims.get("email") == DEALER_EMAIL,
+                  {k: dealer_claims.get(k) for k in ("sub", "typ", "dealer_id", "roles", "email", "aud")})
+            try:
+                jwt.decode(dealer_access, jwks.get_signing_key_from_jwt(dealer_access).key, algorithms=["ES256"], audience="atoloans-api", issuer=PUBLIC)
+                check("a dealer token is not valid for the customer API", False)
+            except jwt.InvalidAudienceError:
+                check("a dealer token is not valid for the customer API", True)
+            dealer_id_token = response.json()["id_token"]
+            check("dealer ID token says password (amr pwd)", jwt.decode(dealer_id_token, options={"verify_signature": False}).get("amr") == ["pwd"])
+            psql(f"UPDATE dealer_users SET is_active = false WHERE dealer_id = '{DEALER_ID}'", db="dealerhub")
+            url, _ = follow(dealer_browser, authorize_url(pkce()[1], secrets.token_urlsafe(16), secrets.token_urlsafe(16), client_id=DEALER_CLIENT_ID))
+            check("a deactivated dealer is turned away even with a remembered browser",
+                  url.startswith(REDIRECT_URI) and "error=access_denied" in url, url[:120])
+            hub_log = (WORK / "dealer-hub.log").read_text()
+            check("dealer-hub logged the caller as atoloans-auth", "service call from auth: POST /internal/auth/dealer-login" in hub_log)
+            check("no dealer password or service token in any log", all(
+                DEALER_PASSWORD not in (WORK / f).read_text() and AUTH_TO_DEALER_HUB not in (WORK / f).read_text()
+                for f in ("auth.log", "dealer-hub.log", "hydra.log")))
+        else:
+            print("SKIP dealer sign-in (set DEALER_HUB_DIR)")
+
         log = (WORK / "auth.log").read_text()
         check("no token or code values in the auth service log", CLIENT_SECRET not in log and access not in log)
     finally:
@@ -262,6 +333,8 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             proc.terminate()
         for proc in procs:
             proc.wait(timeout=10)
+        if DEALER_HUB_DIR:
+            psql(f"DELETE FROM dealer_users WHERE dealer_id = '{DEALER_ID}'", db="dealerhub")
         psql(f"DELETE FROM customer_login_codes WHERE email = '{EMAIL}'")
         psql(f"DELETE FROM users WHERE email = '{EMAIL}'")
         subprocess.run(["dropdb", "-h", "localhost", "--if-exists", DB], check=False)

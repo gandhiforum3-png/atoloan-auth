@@ -28,6 +28,12 @@ COPY = {
         "error_lead": "Go back to the Atoloans page you came from and try again.",
         "signed_out_title": "You're signed out",
         "signed_out_lead": "You can close this page.",
+        "dealer_title": "Sign in to Dealer Hub",
+        "dealer_lead": "Use the email and password for your dealership account.",
+        "password_label": "Password",
+        "sign_in": "Sign in",
+        "wrong_password": "That email and password don't match an active account.",
+        "dealer_throttled": "Too many failed sign-ins. Wait 15 minutes and try again.",
     },
     "es": {
         "title": "Inicia sesión en Atoloans",
@@ -56,6 +62,12 @@ COPY = {
         "error_lead": "Vuelve a la página de Atoloans de donde viniste e inténtalo de nuevo.",
         "signed_out_title": "Cerraste sesión",
         "signed_out_lead": "Puedes cerrar esta página.",
+        "dealer_title": "Inicia sesión en Dealer Hub",
+        "dealer_lead": "Usa el correo y la contraseña de la cuenta de tu concesionario.",
+        "password_label": "Contraseña",
+        "sign_in": "Iniciar sesión",
+        "wrong_password": "Ese correo y contraseña no coinciden con una cuenta activa.",
+        "dealer_throttled": "Demasiados intentos fallidos. Espera 15 minutos e inténtalo de nuevo.",
     },
 }
 

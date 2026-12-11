@@ -8,9 +8,11 @@ GET /logout?logout_challenge=…    Accepts at once (our clients set skip_logout
 GET /error                        Hydra's error page for errors it can't send back to the app.
 
 Access-token claims (top level, oauth2.allowed_top_level_claims in hydra.yml):
-  typ    "customer"
-  email  the account's verified email
-ID-token claims: typ, email, email_verified.
+  customers  typ "customer", email (verified by the code)
+  dealers    typ "dealer", dealer_id, email, roles (["dealer"], plus "admin")
+ID-token claims: typ, email; email_verified for customers; dealer_id and name for dealers.
+Re-checked here on every consent, so a closed, disabled or deactivated account
+gets no new tokens.
 """
 import logging
 
@@ -20,7 +22,7 @@ from fastapi.responses import RedirectResponse
 from app.api.pages import message_page
 from app.copy import pick_language
 from app.db import get_engine
-from app.integrations import hydra
+from app.integrations import dealer_hub, hydra
 from app.services import customers
 
 logger = logging.getLogger(__name__)
@@ -40,16 +42,28 @@ def _redirect(url: str) -> RedirectResponse:
 
 async def _session_for(consent: dict) -> dict | None:
     """Token claims for this consent's subject, or None to refuse it."""
-    if (consent.get("context") or {}).get("typ") != "customer":
-        return None
-    async with get_engine().connect() as conn:
-        customer = await customers.active_customer(conn, consent.get("subject") or "")
-    if customer is None:
-        return None
-    return {
-        "access_token": {"typ": "customer", "email": customer["email"]},
-        "id_token": {"typ": "customer", "email": customer["email"], "email_verified": True},
-    }
+    typ = (consent.get("context") or {}).get("typ")
+    subject = consent.get("subject") or ""
+    if typ == "customer":
+        async with get_engine().connect() as conn:
+            customer = await customers.active_customer(conn, subject)
+        if customer is None:
+            return None
+        return {
+            "access_token": {"typ": "customer", "email": customer["email"]},
+            "id_token": {"typ": "customer", "email": customer["email"], "email_verified": True},
+        }
+    if typ == "dealer":
+        dealer = await dealer_hub.get_dealer(subject)
+        if dealer is None or dealer.get("dealer_id") != subject:
+            return None
+        roles = ["dealer", "admin"] if dealer.get("is_admin") else ["dealer"]
+        return {
+            "access_token": {"typ": "dealer", "dealer_id": dealer["dealer_id"], "email": dealer["email"], "roles": roles},
+            "id_token": {"typ": "dealer", "dealer_id": dealer["dealer_id"], "email": dealer["email"],
+                         "name": dealer.get("name")},
+        }
+    return None
 
 
 @router.get("/consent")
@@ -72,7 +86,7 @@ async def consent(request: Request, consent_challenge: str = _challenge()):
         ))
     except hydra.ChallengeGone:
         return message_page(request, lang, "expired", 410)
-    except hydra.HydraUnavailable:
+    except (hydra.HydraUnavailable, dealer_hub.DealerHubUnavailable):
         return message_page(request, lang, "unavailable", 503)
 
 

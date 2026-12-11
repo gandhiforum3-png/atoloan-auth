@@ -40,6 +40,9 @@ services:
       CUSTOMER_WEB_CLIENT_SECRET: ${CUSTOMER_WEB_CLIENT_SECRET:?set it in .env}
       CUSTOMER_WEB_REDIRECT_URI: ${CUSTOMER_WEB_REDIRECT_URI:-http://localhost:4180/oauth2/callback}
       CUSTOMER_WEB_POST_LOGOUT_URI: ${CUSTOMER_WEB_POST_LOGOUT_URI:-http://localhost:5173/}
+      DEALER_WEB_CLIENT_SECRET: ${DEALER_WEB_CLIENT_SECRET:?set it in .env}
+      DEALER_WEB_REDIRECT_URI: ${DEALER_WEB_REDIRECT_URI:-http://localhost:4181/oauth2/callback}
+      DEALER_WEB_POST_LOGOUT_URI: ${DEALER_WEB_POST_LOGOUT_URI:-http://localhost:5175/}
 
   auth:
     build: .
@@ -49,5 +52,6 @@ services:
       HYDRA_ADMIN_URL: http://hydra:4445
       PUBLIC_URL: http://localhost:8004
       PGHOST: host.docker.internal
+      DEALER_HUB_URL: http://host.docker.internal:8000
     ports: ["8004:8000"]
     extra_hosts: ["host.docker.internal:host-gateway"]

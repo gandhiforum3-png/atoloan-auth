@@ -7,35 +7,52 @@ pages where people sign in, and the decision about who they are and what goes in
 
 ```
 browser ──► app (oauth2-proxy, step 2d) ──► Hydra /oauth2/auth ──► atoloans-auth /login
-                                                                     email → 6-digit code → accept login
+                                                  customers: email → 6-digit code   ┐
+                                                  dealers: email + password,        ├ accept login
+                                                           checked by dealer-hub    ┘
             Hydra ◄──────────────────────────────────────────────── 303 to Hydra
             Hydra ──► atoloans-auth /consent  (our own apps: no screen; claims into the tokens)
 app ◄── code ── Hydra;  app ──► Hydra /oauth2/token (code + PKCE verifier) ──► access, ID and refresh tokens
 services check the access token (ES256 JWT, 5 minutes) against Hydra's JWKS
 ```
 
-Today: **customers** (email code), for clients listed in `CUSTOMER_CLIENTS`. Dealer password
-login, the services' token library, oauth2-proxy and the Kubernetes manifests are the next
-parts of step 2 in the auth plan.
+Today:
+- **customers** (email code), for clients in `CUSTOMER_CLIENTS`;
+- **dealers** (email and password), for clients in `DEALER_CLIENTS`.
+
+Dealer passwords stay in dealer-hub-backend until dealer accounts are redesigned (several users
+per dealership, roles, a second factor: auth plan step 5). atoloans-auth checks them through
+dealer-hub's `/internal/auth` routes. Only atoloans-auth's own token (`TOKEN_TO_DEALER_HUB`) may
+call those routes, and dealer-hub throttles failed sign-ins per email and per browser address.
+
+Next in step 2: the services' token library, oauth2-proxy, and the Kubernetes manifests.
 
 ## Tokens
 
 | Token | Lifetime | Contents |
 |---|---|---|
-| Access (JWT, ES256) | 5 min | `iss`, `sub` (account id), `aud` (`atoloans-api`), `scp`, `typ` = `customer`, `email` |
-| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]`), `typ`, `email`, `email_verified` |
+| Access, customer (JWT, ES256) | 5 min | `iss`, `sub` (account id), `aud` (`atoloans-api`), `scp`, `typ` = `customer`, `email` |
+| Access, dealer (JWT, ES256) | 5 min | `sub` = `dealer_id`, `aud` (`atoloans-dealer-api`), `typ` = `dealer`, `dealer_id`, `email`, `roles` (`dealer`, plus `admin`) |
+| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers, `["pwd"]` dealers), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `name` |
 | Refresh (opaque) | 12 h | Rotates on every use; reusing an old one revokes the whole chain |
 
-Hydra's settings are in `hydra/hydra.yml`: PKCE (S256) required for every client, strict
-refresh rotation, custom claims at the top level only.
+Each app's tokens carry its own audience, so a customer token is refused by the dealer API and
+the reverse. Hydra's settings are in `hydra/hydra.yml`:
+- PKCE (S256) required for every client;
+- strict refresh rotation;
+- custom claims at the top level only.
+
+Accounts are re-checked at every sign-in and every consent. A closed, disabled or deactivated
+account gets no new tokens, even from a browser Hydra remembers.
 
 ## Endpoints (this service)
 
 | Path | What it does |
 |---|---|
-| `GET /login?login_challenge=` | Email form; a browser Hydra remembers goes straight back (after checking the account is still active) |
-| `POST /login/email` | Turnstile, then email a code (5 per hour per email) |
-| `POST /login/code` | Check the code (5 tries per code, 10 per day per email), accept the login with Hydra |
+| `GET /login?login_challenge=` | The app's sign-in form (customer email, or dealer email and password); a browser Hydra remembers goes straight back, after checking the account is still active |
+| `POST /login/email` | Customers: Turnstile, then email a code (5 per hour per email) |
+| `POST /login/code` | Customers: check the code (5 tries per code, 10 per day per email), accept the login with Hydra |
+| `POST /login/dealer` | Dealers: dealer-hub checks the password; accept the login with Hydra |
 | `GET /consent?consent_challenge=` | Our own clients only (`skip_consent`); re-checks the account; sets token claims |
 | `GET /logout?logout_challenge=` | Accepts and returns to Hydra |
 | `GET /error` | Hydra's error page |
@@ -79,7 +96,8 @@ this service 8004, Hydra 4444 (public) and 4445 (admin).
 ```bash
 .venv/bin/python -m pytest -q --ignore=tests/integration   # Hydra and the DB faked (what CI runs)
 .venv/bin/python -m pytest -q                              # + the sign-in code service on local Postgres
-HYDRA_BIN=/path/to/hydra .venv/bin/python scripts/e2e.py   # real Hydra, full browser flow
+HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
+  .venv/bin/python scripts/e2e.py                          # real Hydra (+ real dealer-hub), full browser flow
 ```
 
 `scripts/e2e.py` runs Hydra on a throwaway database and checks, end to end:
@@ -89,7 +107,13 @@ HYDRA_BIN=/path/to/hydra .venv/bin/python scripts/e2e.py   # real Hydra, full br
 - a replayed authorization code is refused and revokes what it issued;
 - PKCE is required, and `plain` is refused;
 - the CSRF guard and security headers;
-- a remembered browser, a disabled account, and logout.
+- a remembered browser, a disabled account, and logout;
+- dealers, with `DEALER_HUB_DIR`:
+  - a wrong and a right password;
+  - dealer claims, and the dealer audience (a dealer token is refused for the customer API);
+  - a deactivated dealer is turned away;
+  - dealer-hub logs the caller;
+  - no password or service token appears in any log.
 
 ## Configuration
 
@@ -103,5 +127,8 @@ HYDRA_BIN=/path/to/hydra .venv/bin/python scripts/e2e.py   # real Hydra, full br
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | — | Cloudflare Turnstile on the email step |
 | `SES_FROM_EMAIL` / `AWS_REGION` | — / us-east-2 | sign-in code email |
 | `CUSTOMER_CLIENTS` | customer-web | Hydra clients whose users sign in with an email code |
+| `DEALER_CLIENTS` | dealer-web | Hydra clients whose users sign in with a dealer password |
+| `DEALER_HUB_URL` | http://localhost:8000 | dealer-hub-backend (`/internal/auth`) |
+| `TOKEN_TO_DEALER_HUB` | — | this service's own token for dealer-hub (= its `TOKEN_FROM_AUTH`; `atoloan/<env>/auth-to-dealer-hub`) |
 | `LOGIN_REMEMBER_SECONDS` | 43200 | how long Hydra remembers a sign-in |
 | `ENABLE_DOCS` | false | expose `/docs` |

@@ -44,7 +44,7 @@ def test_ui_locales_from_the_app_win_over_the_browser(client, fake_hydra, fake_d
 
 
 def test_other_clients_are_rejected_back_to_the_app(client, fake_hydra, fake_db):
-    fake_hydra.login["client"] = {"client_id": "dealer-web"}
+    fake_hydra.login["client"] = {"client_id": "third-party"}
     resp = client.get("/login", params={"login_challenge": "lc"})
     assert resp.status_code == 303 and resp.headers["location"] == "http://app/cb?error=access_denied"
     assert not fake_hydra.called("accept_login")
