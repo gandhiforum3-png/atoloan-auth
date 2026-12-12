@@ -33,16 +33,39 @@ def test_unset_placeholders_stop_registration(tmp_path):
         hydra_clients.load_clients(path, {"SECRET": ""})
 
 
-def test_repo_clients_need_only_env_values():
+SERVICES = {"atoloan-api", "dealer-hub", "bank-finder", "atoloans-auth"}
+
+
+def _repo_clients():
     names = {f"{app}_{part}" for app in ("CUSTOMER_WEB", "DEALER_WEB") for part in ("CLIENT_SECRET", "REDIRECT_URI", "POST_LOGOUT_URI")}
-    clients = {c["client_id"]: c for c in hydra_clients.load_clients(env={n: "v" for n in names})}
-    assert set(clients) == {"customer-web", "dealer-web"}
-    for c in clients.values():
+    names |= {f"{s.upper().replace('-', '_')}_CLIENT_SECRET" for s in SERVICES}
+    return {c["client_id"]: c for c in hydra_clients.load_clients(env={n: "v" for n in names})}
+
+
+def test_repo_clients_need_only_env_values():
+    clients = _repo_clients()
+    assert set(clients) == {"customer-web", "dealer-web"} | SERVICES
+    for c in (clients["customer-web"], clients["dealer-web"]):
         assert c["skip_consent"] is True and c["access_token_strategy"] == "jwt"
         assert c["token_endpoint_auth_method"] == "client_secret_basic"
         assert "implicit" not in c["grant_types"] and c["response_types"] == ["code"]
     # Each app's tokens are for its own API, so a customer token is useless at dealer-hub
     assert clients["customer-web"]["audience"] != clients["dealer-web"]["audience"]
+
+
+def test_service_clients_only_get_service_tokens():
+    clients = _repo_clients()
+    for name in SERVICES:
+        c = clients[name]
+        assert c["grant_types"] == ["client_credentials"] and c["response_types"] == []
+        assert c["token_endpoint_auth_method"] == "client_secret_basic" and c["access_token_strategy"] == "jwt"
+        assert "openid" not in c["scope"].split() and "offline_access" not in c["scope"].split()
+        assert "redirect_uris" not in c
+    # Who may call what (auth plan step 4)
+    assert clients["atoloan-api"]["audience"] == ["atoloans-rate-sheets"]
+    assert clients["bank-finder"]["scope"] == "banknetwork:read"
+    assert clients["atoloans-auth"]["scope"] == "dealers:authenticate"
+    assert "sessions:revoke" in clients["dealer-hub"]["scope"].split()
 
 
 def _keys_admin(existing):

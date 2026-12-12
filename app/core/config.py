@@ -47,15 +47,18 @@ class Settings(BaseSettings):
     dealer_clients: str = "dealer-web"
 
     # dealer-hub-backend: dealer passwords live there until dealer accounts are
-    # redesigned (step 5). TOKEN_TO_DEALER_HUB = dealer-hub's TOKEN_FROM_AUTH
-    # (atoloan/<env>/auth-to-dealer-hub). No SERVICE_TOKEN fallback: dealer-hub
-    # only lets atoloans-auth's own token check passwords.
+    # redesigned (step 5). Called with a service token (scope dealers:authenticate).
     dealer_hub_url: str = "http://localhost:8000"
-    token_to_dealer_hub: str = ""
-    # dealer-hub's own token for this service's /internal routes (ending a dealer's
-    # sessions after a password change): TOKEN_FROM_DEALER_HUB = dealer-hub's
-    # TOKEN_TO_AUTH. Unset = those routes refuse every call.
-    token_from_dealer_hub: str = ""
+    # Service tokens (auth plan step 4). AUTH_ISSUER: Hydra's issuer, whose token
+    # endpoint and keys these use (in a cluster, https://auth.<domain>). This service is
+    # the Hydra client AUTH_CLIENT_ID with AUTH_CLIENT_SECRET; unset secret = no calls
+    # to dealer-hub. Calls to /internal here must carry dealer-hub's token.
+    auth_issuer: str = "http://localhost:4444"
+    auth_client_id: str = "atoloans-auth"
+    auth_client_secret: str = ""
+    # Only where the issuer URL isn't reachable from here (docker compose: http://hydra:4444/...)
+    auth_token_url: str = ""
+    auth_jwks_url: str = ""
     # How long a sign-in is remembered (Hydra's login session), in seconds
     login_remember_seconds: int = 12 * 60 * 60
 

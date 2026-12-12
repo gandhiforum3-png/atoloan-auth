@@ -3,6 +3,7 @@ FROM python:3.12.16-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d74
 WORKDIR /app
 
 COPY requirements.txt .
+COPY client ./client
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app

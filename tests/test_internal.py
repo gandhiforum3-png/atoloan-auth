@@ -8,12 +8,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.config import get_settings
+from app.core import service_auth
 from app.integrations import hydra
 from app.main import app
+from tests.tokens import service_token, verifier
 
-TOKEN = "dealer-hub-to-auth-token"
 URL = "/internal/dealers/DLR-000007/revoke-sessions"
+TOKEN = service_token("dealer-hub", ["sessions:revoke"], "atoloans-auth")
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture
@@ -23,7 +25,8 @@ def client():
 
 @pytest.fixture
 def revoked(monkeypatch):
-    monkeypatch.setattr(get_settings(), "token_from_dealer_hub", TOKEN)
+    service_auth._require_session_revoker.cache_clear()
+    monkeypatch.setattr(service_auth, "verifier", lambda: verifier("atoloans-auth"))
     calls = []
 
     async def revoke_subject_sessions(subject):
@@ -35,7 +38,7 @@ def revoked(monkeypatch):
 
 def test_ends_the_dealers_sessions(client, revoked, caplog):
     caplog.set_level("INFO")
-    response = client.post(URL, headers={"X-Service-Token": TOKEN})
+    response = client.post(URL, headers=AUTH)
     assert response.status_code == 204
     assert revoked == ["DLR-000007"]
     assert "service call from dealer-hub" in caplog.text
@@ -43,23 +46,33 @@ def test_ends_the_dealers_sessions(client, revoked, caplog):
 
 
 # bytes: a non-ASCII header as it arrives on the wire (latin-1), a mismatch, not a crash
-@pytest.mark.parametrize("token", ["", "wrong", "dealer-hub-to-auth-tokenX", "ünïcode".encode("latin-1")])
-def test_refuses_any_other_token(client, revoked, token):
-    assert client.post(URL, headers={"X-Service-Token": token}).status_code == 401
+@pytest.mark.parametrize("value", ["", "Bearer", "Bearer wrong", "Bearer " + TOKEN + "x", "Bearer ünïcode".encode("latin-1")])
+def test_refuses_anything_but_a_valid_token(client, revoked, value):
+    assert client.post(URL, headers={"Authorization": value}).status_code == 401
+    assert client.post(URL).status_code == 401
     assert revoked == []
 
 
-def test_refuses_everything_when_no_token_is_configured(client, revoked, monkeypatch):
-    monkeypatch.setattr(get_settings(), "token_from_dealer_hub", "")
-    assert client.post(URL, headers={"X-Service-Token": ""}).status_code == 401
-    assert client.post(URL).status_code == 401
+@pytest.mark.parametrize("token", [
+    service_token("bank-finder", ["sessions:revoke"], "atoloans-auth"),     # another service
+    service_token("dealer-hub", ["softpull:run"], "atoloans-auth"),         # another scope
+    service_token("dealer-hub", ["sessions:revoke"], "atoloans-auth", sub="DLR-000007", typ="dealer"),  # a person's token
+])
+def test_refuses_the_wrong_caller(client, revoked, token):
+    assert client.post(URL, headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    assert revoked == []
+
+
+def test_refuses_a_token_for_another_audience(client, revoked):
+    token = service_token("dealer-hub", ["sessions:revoke"], "atoloans-api")
+    assert client.post(URL, headers={"Authorization": f"Bearer {token}"}).status_code == 401
     assert revoked == []
 
 
 @pytest.mark.parametrize("header", ["X-Forwarded-For", "X-Real-IP", "X-Forwarded-Host"])
 def test_not_found_through_the_public_ingress(client, revoked, header):
     # Even with the right token: /internal is for the cluster only
-    response = client.post(URL, headers={"X-Service-Token": TOKEN, header: "203.0.113.9"})
+    response = client.post(URL, headers={**AUTH, header: "203.0.113.9"})
     assert response.status_code == 404
     assert revoked == []
 
@@ -67,7 +80,7 @@ def test_not_found_through_the_public_ingress(client, revoked, header):
 @pytest.mark.parametrize("dealer_id", ["7", "DLR-1", "dlr-000007", "DLR-000007x"])
 def test_only_dealer_ids(client, revoked, dealer_id):
     # Customers' subjects are account numbers: this route can never end a customer's sessions
-    response = client.post(f"/internal/dealers/{dealer_id}/revoke-sessions", headers={"X-Service-Token": TOKEN})
+    response = client.post(f"/internal/dealers/{dealer_id}/revoke-sessions", headers=AUTH)
     assert response.status_code == 422
     assert revoked == []
 
@@ -77,7 +90,7 @@ def test_hydra_down_is_a_503(client, revoked, monkeypatch):
         raise hydra.HydraUnavailable("x")
 
     monkeypatch.setattr(hydra, "revoke_subject_sessions", down)
-    assert client.post(URL, headers={"X-Service-Token": TOKEN}).status_code == 503
+    assert client.post(URL, headers=AUTH).status_code == 503
 
 
 def test_browser_posts_elsewhere_still_need_this_sites_origin(client):

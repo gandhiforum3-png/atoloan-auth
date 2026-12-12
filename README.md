@@ -22,7 +22,7 @@ Today:
 
 Dealer passwords stay in dealer-hub-backend until dealer accounts are redesigned (several users
 per dealership, roles, a second factor: auth plan step 5). atoloans-auth checks them through
-dealer-hub's `/internal/auth` routes. Only atoloans-auth's own token (`TOKEN_TO_DEALER_HUB`) may
+dealer-hub's `/internal/auth` routes. Only atoloans-auth's own service token (scope `dealers:authenticate`) may
 call those routes, and dealer-hub throttles failed sign-ins per email and per browser address.
 
 Services check the access tokens with [`client/`](client/README.md) (`atoloans-auth-client`). Browsers reach them through the gateway below. Next in step 2: the Kubernetes manifests.
@@ -86,6 +86,26 @@ proxy against real Hydra, with `O2P_BIN` and `REDIS_URL` set. It checks:
 - refresh, including 10 requests refreshing at once;
 - that sign-out ends both sessions.
 
+## Service tokens (auth plan step 4)
+
+Services call each other with 5-minute access tokens from Hydra, not shared secrets. Each
+service is a Hydra client (`hydra/clients.json`, client credentials grant, `client_secret_basic`)
+allowed only the audiences and scopes it needs:
+
+| Client | Calls | Audience | Scopes |
+|---|---|---|---|
+| `atoloan-api` | rate-sheets | `atoloans-rate-sheets` | `ratesheets:parse`, `ratesheets:ingest` |
+| `dealer-hub` | atoloan-api | `atoloans-api` | `creditunions:read`, `creditunions:write`, `ratesheets:upload`, `loanapplications:read`, `customers:admin` |
+| `dealer-hub` | bank-finder | `atoloans-bank-finder` | `softpull:run`, `creditreports:read` |
+| `dealer-hub` | this service | `atoloans-auth` | `sessions:revoke` |
+| `bank-finder` | dealer-hub | `atoloans-dealer-api` | `banknetwork:read` |
+| `atoloans-auth` | dealer-hub | `atoloans-dealer-api` | `dealers:authenticate` |
+
+A service token has no `typ` and its `sub` is the client id, so a person's token never passes
+for one. When dealer-hub acts for a dealer it also forwards the dealer's own access token in
+`X-Dealer-Access-Token`; the target takes `dealer_id` and roles only from that. Hydra v26 has
+no token exchange (RFC 8693), so the dealer's token itself is the proof. See `client/README.md`.
+
 ## Endpoints (this service)
 
 | Path | What it does |
@@ -97,7 +117,7 @@ proxy against real Hydra, with `O2P_BIN` and `REDIS_URL` set. It checks:
 | `GET /consent?consent_challenge=` | Our own clients only (`skip_consent`); re-checks the account; sets token claims |
 | `GET /logout?logout_challenge=` | Accepts and returns to Hydra |
 | `GET /error` | Hydra's error page |
-| `POST /internal/dealers/{dealer_id}/revoke-sessions` | dealer-hub only (`TOKEN_FROM_DEALER_HUB`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer after a password change, reset or deactivation. Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
+| `POST /internal/dealers/{dealer_id}/revoke-sessions` | dealer-hub's service token only (scope `sessions:revoke`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer after a password change, reset or deactivation. Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
 | `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
 
 Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),
@@ -172,7 +192,8 @@ HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
 | `CUSTOMER_CLIENTS` | customer-web | Hydra clients whose users sign in with an email code |
 | `DEALER_CLIENTS` | dealer-web | Hydra clients whose users sign in with a dealer password |
 | `DEALER_HUB_URL` | http://localhost:8000 | dealer-hub-backend (`/internal/auth`) |
-| `TOKEN_TO_DEALER_HUB` | — | this service's own token for dealer-hub (= its `TOKEN_FROM_AUTH`; `atoloan/<env>/auth-to-dealer-hub`) |
-| `TOKEN_FROM_DEALER_HUB` | — | dealer-hub's own token for `/internal` (= its `TOKEN_TO_AUTH`; `TOKEN_DEALER_HUB_TO_AUTH` in `atoloan/<env>/auth`). Unset = `/internal` refuses every call |
+| `AUTH_ISSUER` | http://localhost:4444 | Hydra's issuer: its token endpoint and keys, for service tokens |
+| `AUTH_CLIENT_ID` / `AUTH_CLIENT_SECRET` | atoloans-auth / — | this service's own Hydra client (calls to dealer-hub); unset secret = dealer sign-in unavailable |
+| `AUTH_TOKEN_URL` / `AUTH_JWKS_URL` | — | only where the issuer URL isn't reachable (docker compose) |
 | `LOGIN_REMEMBER_SECONDS` | 43200 | how long Hydra remembers a sign-in |
 | `ENABLE_DOCS` | false | expose `/docs` |

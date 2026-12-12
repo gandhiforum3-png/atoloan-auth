@@ -58,7 +58,7 @@ class Server(HTTPServer):
     server_bind = socketserver.TCPServer.server_bind  # skip HTTPServer's reverse-DNS lookup, which can hang
 Server(("127.0.0.1", 9801), Echo).serve_forever()
 """
-AUTH_TO_DEALER_HUB = secrets.token_urlsafe(24)
+AUTH_SERVICE_SECRET = secrets.token_urlsafe(24)  # atoloans-auth's own client (calls to dealer-hub)
 DEALER_ID, DEALER_EMAIL, DEALER_PASSWORD = f"DLR-E2E{secrets.randbelow(10**6):06d}", f"e2e-dealer-{uuid.uuid4().hex[:8]}@example.com", secrets.token_urlsafe(18)
 REDIRECT_URI, POST_LOGOUT_URI = "http://127.0.0.1:9799/callback", "http://127.0.0.1:9799/signed-out"
 EMAIL = f"e2e-auth-{uuid.uuid4().hex[:8]}@example.com"
@@ -197,7 +197,8 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             env=env, stdout=open(WORK / "hydra.log", "w"), stderr=subprocess.STDOUT))
         auth_env = {**os.environ, "HYDRA_ADMIN_URL": ADMIN, "PUBLIC_URL": AUTH, "APP_ENV": "", "CUSTOMER_CLIENTS": CLIENT_ID,
                     "TURNSTILE_SECRET_KEY": "", "TURNSTILE_SITE_KEY": "", "SES_FROM_EMAIL": "",
-                    "DEALER_CLIENTS": DEALER_CLIENT_ID, "DEALER_HUB_URL": DEALER_HUB, "TOKEN_TO_DEALER_HUB": AUTH_TO_DEALER_HUB}
+                    "DEALER_CLIENTS": DEALER_CLIENT_ID, "DEALER_HUB_URL": DEALER_HUB,
+                    "AUTH_ISSUER": PUBLIC, "AUTH_CLIENT_ID": "atoloans-auth", "AUTH_CLIENT_SECRET": AUTH_SERVICE_SECRET}
         if DEALER_HUB_DIR:
             hub = Path(DEALER_HUB_DIR).resolve()
             password_hash = subprocess.run([str(hub / ".venv/bin/python"), "-c", "import bcrypt,sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())",
@@ -205,7 +206,7 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             psql(f"INSERT INTO dealer_users (dealer_id, email, password_hash, name, dealership_name) "
                  f"VALUES ('{DEALER_ID}', '{DEALER_EMAIL}', '{password_hash}', 'E2E Dealer', 'E2E Motors')", db="dealerhub")
             procs.append(subprocess.Popen([str(hub / ".venv/bin/uvicorn"), "app.main:app", "--port", "9100"], cwd=hub,
-                                          env={**os.environ, "TOKEN_FROM_AUTH": AUTH_TO_DEALER_HUB},
+                                          env={**os.environ, "AUTH_ISSUER": PUBLIC},
                                           stdout=open(WORK / "dealer-hub.log", "w"), stderr=subprocess.STDOUT))
         procs.append(subprocess.Popen([str(ROOT / ".venv/bin/uvicorn"), "app.main:app", "--port", "9004"], cwd=ROOT, env=auth_env,
                                       stdout=open(WORK / "auth.log", "w"), stderr=subprocess.STDOUT))
@@ -231,6 +232,12 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             "scope": "openid offline_access email", "audience": ["atoloans-dealer-api"], "redirect_uris": [REDIRECT_URI],
             "post_logout_redirect_uris": [POST_LOGOUT_URI], "access_token_strategy": "jwt",
             "skip_consent": True, "skip_logout_consent": True,
+        }).raise_for_status()
+        # atoloans-auth's own client: a service token for dealer-hub's /internal/auth (auth plan step 4)
+        httpx.post(f"{ADMIN}/admin/clients", json={
+            "client_id": "atoloans-auth", "client_secret": AUTH_SERVICE_SECRET, "token_endpoint_auth_method": "client_secret_basic",
+            "grant_types": ["client_credentials"], "response_types": [], "scope": "dealers:authenticate",
+            "audience": ["atoloans-dealer-api"], "access_token_strategy": "jwt",
         }).raise_for_status()
         check("auth service ready (database + Hydra)", httpx.get(f"{AUTH}/health/ready").status_code == 200)
 
@@ -375,9 +382,9 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             check("a deactivated dealer is turned away even with a remembered browser",
                   url.startswith(REDIRECT_URI) and "error=access_denied" in url, url[:120])
             hub_log = (WORK / "dealer-hub.log").read_text()
-            check("dealer-hub logged the caller as atoloans-auth", "service call from auth: POST /internal/auth/dealer-login" in hub_log)
+            check("dealer-hub logged the caller as atoloans-auth", "service call from atoloans-auth: POST /internal/auth/dealer-login" in hub_log)
             check("no dealer password or service token in any log", all(
-                DEALER_PASSWORD not in (WORK / f).read_text() and AUTH_TO_DEALER_HUB not in (WORK / f).read_text()
+                DEALER_PASSWORD not in (WORK / f).read_text() and AUTH_SERVICE_SECRET not in (WORK / f).read_text()
                 for f in ("auth.log", "dealer-hub.log", "hydra.log")))
         else:
             print("SKIP dealer sign-in (set DEALER_HUB_DIR)")

@@ -7,6 +7,8 @@ asyncpg==0.31.0
 greenlet==3.5.3
 pydantic==2.12.5
 pydantic-settings==2.15.0
+# The token library in client/ (service tokens, auth plan step 4)
+./client[fastapi]
 # Hydra admin API, Cloudflare Turnstile
 httpx==0.28.1
 # Login pages (server-rendered forms)
