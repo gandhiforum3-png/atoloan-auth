@@ -116,7 +116,7 @@ async def _still_active(kind: Kind, subject: str) -> bool | None:
         async with get_engine().connect() as conn:
             return await customers.active_customer(conn, subject) is not None
     try:
-        return await dealer_hub.get_dealer(subject) is not None
+        return await dealer_hub.get_user(subject) is not None
     except dealer_hub.DealerHubUnavailable:
         return None
 
@@ -259,4 +259,5 @@ async def dealer_login(
         return message_page(request, lang, "unavailable", 503)
     if dealer is None:
         return again("wrong_password", 401)
-    return await _accept(request, login_challenge, lang, "dealer", dealer["dealer_id"])
+    # The token subject is the person (USR-…), not the dealership: several users share a dealer_id
+    return await _accept(request, login_challenge, lang, "dealer", dealer["user_id"])

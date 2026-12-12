@@ -9,8 +9,10 @@ GET /error                        Hydra's error page for errors it can't send ba
 
 Access-token claims (top level, oauth2.allowed_top_level_claims in hydra.yml):
   customers  typ "customer", email (verified by the code)
-  dealers    typ "dealer", dealer_id, email, roles (["dealer"], plus "admin")
-ID-token claims: typ, email; email_verified for customers; dealer_id and name for dealers.
+  dealers    sub = the user (USR-…); typ "dealer", dealer_id (their dealership), dealer_role
+             (owner | manager | staff), email, roles (["dealer"], plus "admin" for Atoloan staff
+             until they get their own sign-in, auth plan step 5c)
+ID-token claims: typ, email; email_verified for customers; dealer_id, dealer_role and name for dealers.
 Re-checked here on every consent, so a closed, disabled or deactivated account
 gets no new tokens.
 """
@@ -54,14 +56,17 @@ async def _session_for(consent: dict) -> dict | None:
             "id_token": {"typ": "customer", "email": customer["email"], "email_verified": True},
         }
     if typ == "dealer":
-        dealer = await dealer_hub.get_dealer(subject)
-        if dealer is None or dealer.get("dealer_id") != subject:
+        user = await dealer_hub.get_user(subject)
+        if user is None or user.get("user_id") != subject or not user.get("dealer_id"):
             return None
-        roles = ["dealer", "admin"] if dealer.get("is_admin") else ["dealer"]
+        if user.get("role") not in ("owner", "manager", "staff"):
+            logger.error("dealer user %s has no known role", subject)
+            return None
+        roles = ["dealer", "admin"] if user.get("is_admin") else ["dealer"]
+        claims = {"typ": "dealer", "dealer_id": user["dealer_id"], "dealer_role": user["role"], "email": user["email"]}
         return {
-            "access_token": {"typ": "dealer", "dealer_id": dealer["dealer_id"], "email": dealer["email"], "roles": roles},
-            "id_token": {"typ": "dealer", "dealer_id": dealer["dealer_id"], "email": dealer["email"],
-                         "name": dealer.get("name")},
+            "access_token": {**claims, "roles": roles},
+            "id_token": {**claims, "name": user.get("name")},
         }
     return None
 

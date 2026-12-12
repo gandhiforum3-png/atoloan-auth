@@ -59,6 +59,7 @@ class Server(HTTPServer):
 Server(("127.0.0.1", 9801), Echo).serve_forever()
 """
 AUTH_SERVICE_SECRET = secrets.token_urlsafe(24)  # atoloans-auth's own client (calls to dealer-hub)
+DEALER_USER_ID = f"USR-E2E{secrets.randbelow(10**6):06d}"  # the person; DEALER_ID is their dealership
 DEALER_ID, DEALER_EMAIL, DEALER_PASSWORD = f"DLR-E2E{secrets.randbelow(10**6):06d}", f"e2e-dealer-{uuid.uuid4().hex[:8]}@example.com", secrets.token_urlsafe(18)
 REDIRECT_URI, POST_LOGOUT_URI = "http://127.0.0.1:9799/callback", "http://127.0.0.1:9799/signed-out"
 EMAIL = f"e2e-auth-{uuid.uuid4().hex[:8]}@example.com"
@@ -203,8 +204,9 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             hub = Path(DEALER_HUB_DIR).resolve()
             password_hash = subprocess.run([str(hub / ".venv/bin/python"), "-c", "import bcrypt,sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())",
                                             DEALER_PASSWORD], capture_output=True, text=True, check=True).stdout.strip()
-            psql(f"INSERT INTO dealer_users (dealer_id, email, password_hash, name, dealership_name) "
-                 f"VALUES ('{DEALER_ID}', '{DEALER_EMAIL}', '{password_hash}', 'E2E Dealer', 'E2E Motors')", db="dealerhub")
+            psql(f"INSERT INTO dealerships (dealer_id, dealership_name) VALUES ('{DEALER_ID}', 'E2E Motors')", db="dealerhub")
+            psql(f"INSERT INTO dealer_users (user_id, dealer_id, email, password_hash, name, role) "
+                 f"VALUES ('{DEALER_USER_ID}', '{DEALER_ID}', '{DEALER_EMAIL}', '{password_hash}', 'E2E Dealer', 'manager')", db="dealerhub")
             procs.append(subprocess.Popen([str(hub / ".venv/bin/uvicorn"), "app.main:app", "--port", "9100"], cwd=hub,
                                           env={**os.environ, "AUTH_ISSUER": PUBLIC},
                                           stdout=open(WORK / "dealer-hub.log", "w"), stderr=subprocess.STDOUT))
@@ -363,10 +365,11 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             dealer_access = response.json()["access_token"]
             dealer_claims = jwt.decode(dealer_access, jwks.get_signing_key_from_jwt(dealer_access).key, algorithms=["ES256"],
                                        audience="atoloans-dealer-api", issuer=PUBLIC)
-            check("dealer access token: sub, typ, dealer_id, roles, own audience",
-                  dealer_claims["sub"] == DEALER_ID and dealer_claims.get("typ") == "dealer" and dealer_claims.get("dealer_id") == DEALER_ID
-                  and dealer_claims.get("roles") == ["dealer"] and dealer_claims.get("email") == DEALER_EMAIL,
-                  {k: dealer_claims.get(k) for k in ("sub", "typ", "dealer_id", "roles", "email", "aud")})
+            check("dealer access token: sub (the user), typ, dealer_id, dealer_role, roles, own audience",
+                  dealer_claims["sub"] == DEALER_USER_ID and dealer_claims.get("typ") == "dealer" and dealer_claims.get("dealer_id") == DEALER_ID
+                  and dealer_claims.get("dealer_role") == "manager" and dealer_claims.get("roles") == ["dealer"]
+                  and dealer_claims.get("email") == DEALER_EMAIL,
+                  {k: dealer_claims.get(k) for k in ("sub", "typ", "dealer_id", "dealer_role", "roles", "email", "aud")})
             try:
                 jwt.decode(dealer_access, jwks.get_signing_key_from_jwt(dealer_access).key, algorithms=["ES256"], audience="atoloans-api", issuer=PUBLIC)
                 check("a dealer token is not valid for the customer API", False)
@@ -377,7 +380,7 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
                   dealer_principal.dealer_id == DEALER_ID and dealer_principal.roles == {"dealer"} and dealer_principal.typ == "dealer")
             dealer_id_token = response.json()["id_token"]
             check("dealer ID token says password (amr pwd)", jwt.decode(dealer_id_token, options={"verify_signature": False}).get("amr") == ["pwd"])
-            psql(f"UPDATE dealer_users SET is_active = false WHERE dealer_id = '{DEALER_ID}'", db="dealerhub")
+            psql(f"UPDATE dealer_users SET is_active = false WHERE user_id = '{DEALER_USER_ID}'", db="dealerhub")
             url, _ = follow(dealer_browser, authorize_url(pkce()[1], secrets.token_urlsafe(16), secrets.token_urlsafe(16), client_id=DEALER_CLIENT_ID))
             check("a deactivated dealer is turned away even with a remembered browser",
                   url.startswith(REDIRECT_URI) and "error=access_denied" in url, url[:120])
@@ -464,7 +467,8 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
         for proc in procs:
             proc.wait(timeout=10)
         if DEALER_HUB_DIR:
-            psql(f"DELETE FROM dealer_users WHERE dealer_id = '{DEALER_ID}'", db="dealerhub")
+            psql(f"DELETE FROM dealer_users WHERE user_id = '{DEALER_USER_ID}'", db="dealerhub")
+            psql(f"DELETE FROM dealerships WHERE dealer_id = '{DEALER_ID}'", db="dealerhub")
         psql(f"DELETE FROM customer_login_codes WHERE email = '{EMAIL}'")
         psql(f"DELETE FROM users WHERE email = '{EMAIL}'")
         subprocess.run(["dropdb", "-h", "localhost", "--if-exists", DB], check=False)

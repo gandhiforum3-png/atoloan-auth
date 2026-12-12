@@ -38,7 +38,8 @@ async def _client() -> httpx.AsyncClient:
 
 
 async def dealer_login(email: str, password: str, client_ip: str | None) -> dict | None:
-    """The dealer for a right password on an active account; None for a wrong one."""
+    """The dealer user for a right password on an active account (user_id, dealer_id, role, ...);
+    None for a wrong one."""
     try:
         async with await _client() as client:
             response = await client.post("/internal/auth/dealer-login",
@@ -68,18 +69,18 @@ def _detail(response: httpx.Response) -> str | None:
         return None
 
 
-async def get_dealer(dealer_id: str) -> dict | None:
-    """The dealer if still active; None if unknown or deactivated."""
+async def get_user(user_id: str) -> dict | None:
+    """The dealer user if still active (and their dealership); None if unknown or deactivated."""
     try:
         async with await _client() as client:
-            response = await client.get(f"/internal/auth/dealers/{quote(dealer_id, safe='')}")
+            response = await client.get(f"/internal/auth/users/{quote(user_id, safe='')}")
     except httpx.HTTPError as exc:
-        logger.error("dealer-hub dealer lookup failed: %s", type(exc).__name__)
+        logger.error("dealer-hub user lookup failed: %s", type(exc).__name__)
         raise DealerHubUnavailable from exc
     if response.status_code == 200:
         return response.json()
     if response.status_code == 404:
         return None
-    logger.error("dealer-hub dealer lookup returned %s%s", response.status_code,
+    logger.error("dealer-hub user lookup returned %s%s", response.status_code,
                  " (atoloans-auth's service token was refused)" if response.status_code == 401 else "")
     raise DealerHubUnavailable

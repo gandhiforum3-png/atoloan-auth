@@ -1,5 +1,5 @@
 """
-/internal/dealers/{id}/revoke-sessions: dealer-hub ends a dealer's Hydra sessions.
+/internal/users/{id}/revoke-sessions: dealer-hub ends a dealer user's Hydra sessions.
 Hydra faked; the Hydra client itself checked against a fake admin API.
 """
 import asyncio
@@ -13,7 +13,7 @@ from app.integrations import hydra
 from app.main import app
 from tests.tokens import service_token, verifier
 
-URL = "/internal/dealers/DLR-000007/revoke-sessions"
+URL = "/internal/users/USR-000007/revoke-sessions"
 TOKEN = service_token("dealer-hub", ["sessions:revoke"], "atoloans-auth")
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -40,7 +40,7 @@ def test_ends_the_dealers_sessions(client, revoked, caplog):
     caplog.set_level("INFO")
     response = client.post(URL, headers=AUTH)
     assert response.status_code == 204
-    assert revoked == ["DLR-000007"]
+    assert revoked == ["USR-000007"]
     assert "service call from dealer-hub" in caplog.text
     assert TOKEN not in caplog.text
 
@@ -56,7 +56,7 @@ def test_refuses_anything_but_a_valid_token(client, revoked, value):
 @pytest.mark.parametrize("token", [
     service_token("bank-finder", ["sessions:revoke"], "atoloans-auth"),     # another service
     service_token("dealer-hub", ["softpull:run"], "atoloans-auth"),         # another scope
-    service_token("dealer-hub", ["sessions:revoke"], "atoloans-auth", sub="DLR-000007", typ="dealer"),  # a person's token
+    service_token("dealer-hub", ["sessions:revoke"], "atoloans-auth", sub="USR-000007", typ="dealer"),  # a person's token
 ])
 def test_refuses_the_wrong_caller(client, revoked, token):
     assert client.post(URL, headers={"Authorization": f"Bearer {token}"}).status_code == 403
@@ -77,10 +77,10 @@ def test_not_found_through_the_public_ingress(client, revoked, header):
     assert revoked == []
 
 
-@pytest.mark.parametrize("dealer_id", ["7", "DLR-1", "dlr-000007", "DLR-000007x"])
-def test_only_dealer_ids(client, revoked, dealer_id):
+@pytest.mark.parametrize("user_id", ["7", "USR-1", "usr-000007", "USR-000007x", "DLR-000007"])
+def test_only_dealer_user_ids(client, revoked, user_id):
     # Customers' subjects are account numbers: this route can never end a customer's sessions
-    response = client.post(f"/internal/dealers/{dealer_id}/revoke-sessions", headers=AUTH)
+    response = client.post(f"/internal/users/{user_id}/revoke-sessions", headers=AUTH)
     assert response.status_code == 422
     assert revoked == []
 
