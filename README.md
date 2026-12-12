@@ -32,8 +32,8 @@ Services check the access tokens with [`client/`](client/README.md) (`atoloans-a
 | Token | Lifetime | Contents |
 |---|---|---|
 | Access, customer (JWT, ES256) | 5 min | `iss`, `sub` (account id), `aud` (`atoloans-api`), `scp`, `typ` = `customer`, `email` |
-| Access, dealer (JWT, ES256) | 5 min | `sub` = `dealer_id`, `aud` (`atoloans-dealer-api`), `typ` = `dealer`, `dealer_id`, `email`, `roles` (`dealer`, plus `admin`) |
-| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers, `["pwd"]` dealers), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `name` |
+| Access, dealer (JWT, ES256) | 5 min | `sub` = the user (`USR-…`), `aud` (`atoloans-dealer-api`), `typ` = `dealer`, `dealer_id` (their dealership), `dealer_role` (`owner`, `manager` or `staff`), `email`, `roles` (`dealer`, plus `admin` for Atoloan staff until step 5c) |
+| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers, `["pwd"]` dealers), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `dealer_role`, `name` |
 | Refresh (opaque) | 12 h | Rotates on every use; reusing an old one revokes the whole chain |
 
 Each app's tokens carry its own audience, so a customer token is refused by the dealer API and
@@ -117,7 +117,7 @@ no token exchange (RFC 8693), so the dealer's token itself is the proof. See `cl
 | `GET /consent?consent_challenge=` | Our own clients only (`skip_consent`); re-checks the account; sets token claims |
 | `GET /logout?logout_challenge=` | Accepts and returns to Hydra |
 | `GET /error` | Hydra's error page |
-| `POST /internal/dealers/{dealer_id}/revoke-sessions` | dealer-hub's service token only (scope `sessions:revoke`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer after a password change, reset or deactivation. Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
+| `POST /internal/users/{user_id}/revoke-sessions` | dealer-hub's service token only (scope `sessions:revoke`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer user after a password change or reset, a role change, or a deactivation (of the user or their dealership). Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
 | `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
 
 Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),

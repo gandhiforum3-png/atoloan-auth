@@ -1,6 +1,6 @@
 """
-Routes for other services, never browsers. Today: dealer-hub ends a dealer's
-sessions after a password change or reset, or a deactivation.
+Routes for other services, never browsers. Today: dealer-hub ends a dealer user's
+sessions after a password change or reset, a role change, or a deactivation.
 
 Called inside the cluster only, with dealer-hub's service token (audience
 atoloans-auth, scope sessions:revoke). auth.<domain>'s public ingress sends every
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal", include_in_schema=False)
 
-_DEALER_ID = re.compile(r"^DLR-\d{6,}$")
+_USER_ID = re.compile(r"^USR-\d{6,}$")
 # Set by ingress-nginx on every request it proxies
 _INGRESS_HEADERS = ("x-forwarded-for", "x-real-ip", "x-forwarded-host")
 
@@ -31,15 +31,15 @@ async def require_dealer_hub(request: Request) -> None:
     logger.info("service call from %s: %s %s", caller.client_id, request.method, request.url.path)
 
 
-@router.post("/dealers/{dealer_id}/revoke-sessions", status_code=204, dependencies=[Depends(require_dealer_hub)])
-async def revoke_dealer_sessions(dealer_id: str) -> Response:
-    """Every Hydra session of this dealer (token subject = dealer_id): refresh tokens
+@router.post("/users/{user_id}/revoke-sessions", status_code=204, dependencies=[Depends(require_dealer_hub)])
+async def revoke_user_sessions(user_id: str) -> Response:
+    """Every Hydra session of this dealer user (token subject = user_id): refresh tokens
     stop working and every browser must sign in again with the password."""
-    if not _DEALER_ID.match(dealer_id):
-        raise HTTPException(status_code=422, detail="not a dealer id")
+    if not _USER_ID.match(user_id):
+        raise HTTPException(status_code=422, detail="not a dealer user id")
     try:
-        await hydra.revoke_subject_sessions(dealer_id)
+        await hydra.revoke_subject_sessions(user_id)
     except hydra.HydraUnavailable as exc:
         raise HTTPException(status_code=503, detail="sign-in service temporarily unavailable") from exc
-    logger.info("ended every session of dealer %s", dealer_id)
+    logger.info("ended every session of dealer user %s", user_id)
     return Response(status_code=204)
