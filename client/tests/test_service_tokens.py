@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from atoloans_auth_client import Principal, ServiceTokenError, ServiceTokenSource, TokenVerifier
-from atoloans_auth_client.fastapi import ActingDealer, Authenticated
+from atoloans_auth_client.fastapi import ActingDealer, ActingStaff, Authenticated
 from tests.test_verifier import AUDIENCE, ISSUER, Issuer
 
 DEALER_AUDIENCE = "atoloans-dealer-api"
@@ -206,3 +206,50 @@ def test_service_and_typ_are_exclusive(issuer):
     verifier = TokenVerifier(issuer=ISSUER, audience=AUDIENCE, transport=issuer.transport())
     with pytest.raises(ValueError):
         Authenticated(verifier, service=True, typ="dealer")
+
+
+# ── ActingStaff (0.4.0) ───────────────────────────────────────────────────────────
+
+STAFF_AUDIENCE = "atoloans-admin-api"
+
+
+def _staff_token(issuer, sub="STF-000001", typ="staff", roles=("staff",), aud=STAFF_AUDIENCE, **kw):
+    claims = {"sub": sub, "client_id": "staff-web", "typ": typ, "roles": list(roles), "aud": [aud], "dealer_id": None, **kw}
+    return issuer.token(**claims)
+
+
+@pytest.fixture
+def staff_client(issuer):
+    verifier = TokenVerifier(issuer=ISSUER, audience=AUDIENCE, transport=issuer.transport())
+    staff_verifier = TokenVerifier(issuer=ISSUER, audience=STAFF_AUDIENCE, transport=issuer.transport())
+    require = Authenticated(verifier, service=True, scopes={"customers:admin"}, clients={"dealer-hub"})
+    app = FastAPI()
+
+    @app.get("/customers")
+    async def customers(caller: Principal = Depends(require), staff: Principal = Depends(ActingStaff(staff_verifier))):
+        return {"staff": staff.sub}
+
+    return TestClient(app)
+
+
+def _staff_headers(service, staff=None):
+    headers = {"Authorization": f"Bearer {service}"}
+    if staff:
+        headers["X-Staff-Access-Token"] = staff
+    return headers
+
+
+def test_service_call_for_a_staff_member(staff_client, issuer):
+    service = _service_token(issuer, scopes=["customers:admin"])
+    resp = staff_client.get("/customers", headers=_staff_headers(service, _staff_token(issuer)))
+    assert resp.status_code == 200 and resp.json() == {"staff": "STF-000001"}
+
+
+def test_staff_token_required_and_checked(staff_client, issuer):
+    service = _service_token(issuer, scopes=["customers:admin"])
+    assert staff_client.get("/customers", headers=_staff_headers(service)).status_code == 401
+    assert staff_client.get("/customers", headers=_staff_headers(service, "garbage")).status_code == 401
+    # a dealer's token (even an old "admin" one), a staff token for another audience, or without the role
+    assert staff_client.get("/customers", headers=_staff_headers(service, _dealer_token(issuer, roles=["dealer", "admin"], aud=STAFF_AUDIENCE))).status_code == 401
+    assert staff_client.get("/customers", headers=_staff_headers(service, _staff_token(issuer, aud=DEALER_AUDIENCE))).status_code == 401
+    assert staff_client.get("/customers", headers=_staff_headers(service, _staff_token(issuer, roles=()))).status_code == 401

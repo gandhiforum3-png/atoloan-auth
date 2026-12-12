@@ -101,3 +101,15 @@ The tests cover:
 - the FastAPI responses.
 
 The repo's `scripts/e2e.py` also checks real Hydra tokens with this library.
+
+Acting for Atoloan staff (0.4.0): dealer-hub's admin routes take a staff member's own token
+(`typ` staff, audience `atoloans-admin-api`) and forward it in `X-Staff-Access-Token` when they
+call another service. `ActingStaff(staff_verifier)` checks it, beside the service-token check:
+
+```python
+acting_staff = ActingStaff(TokenVerifier(issuer=settings.auth_issuer, audience="atoloans-admin-api"))
+
+@router.post("/credit-unions/{bank_id}/approval")
+async def approve(caller: Principal = Depends(require_write), staff: Principal = Depends(acting_staff)):
+    staff.sub        # STF-…
+```

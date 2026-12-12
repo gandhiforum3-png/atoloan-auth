@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ t.staff_title }}{% endblock %}
+{% block content %}
+<h1>{{ t.staff_title }}</h1>
+<p class="lead">{{ t.staff_lead }}</p>
+{% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
+<p class="alert" role="alert" id="passkey-error" hidden>{{ t.passkey_cancelled }}</p>
+<p class="alert" role="alert" id="passkey-unsupported" hidden>{{ t.passkey_unsupported }}</p>
+<noscript><p class="alert">{{ t.passkey_noscript }}</p></noscript>
+<form method="post" action="/login/staff/verify" id="passkey-form" data-mode="login" data-options="{{ options }}">
+  <input type="hidden" name="login_challenge" value="{{ challenge }}">
+  <input type="hidden" name="flow" value="{{ flow }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <input type="hidden" name="credential" id="credential" value="">
+  <button type="button" id="passkey-button" autofocus>{{ t.staff_button }}</button>
+</form>
+<p class="switch">{{ t.staff_lost }}</p>
+<script src="/static/passkey.js" defer></script>
+{% endblock %}

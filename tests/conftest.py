@@ -94,6 +94,7 @@ def fake_db(monkeypatch):
     import app.api.login as login_api
     import app.api.passkey_login as passkey_api
     import app.api.reset as reset_api
+    import app.api.staff as staff_api
     from app.services import customers
 
     @asynccontextmanager
@@ -107,7 +108,7 @@ def fake_db(monkeypatch):
         def connect(self):
             return _conn()
 
-    for module in (login_api, consent_api, passkey_api, reset_api, internal_api):
+    for module in (login_api, consent_api, passkey_api, reset_api, internal_api, staff_api):
         monkeypatch.setattr(module, "get_engine", lambda: Engine())
 
     state = {"code": "123456", "verify": "ok", "account": {"id": 7, "email": "jane@example.com"}, "issued": [], "sent": []}
@@ -280,3 +281,120 @@ class FakeResets:
 @pytest.fixture
 def fake_resets(monkeypatch):
     return FakeResets().install(monkeypatch)
+
+
+class FakeStaff:
+    """app.services.staff without Postgres. Passkeys live in the FakeSecondFactor's store
+    (auth_passkeys is shared): staff ones have a STF- subject."""
+
+    def __init__(self, fake_2fa):
+        from datetime import datetime, timezone
+
+        self.now = lambda: datetime.now(timezone.utc)
+        self.f2 = fake_2fa
+        self.members = {}  # staff_id -> {staff_id, email, name, active, created_at, last_login_at}
+        self.invites = {}  # token -> {staff_id, used, expired}
+        self.flows = {}    # id -> {purpose, subject, challenge, binding}
+        self.logins = []
+
+    def add(self, staff_id="STF-000001", email="ana@atoloans.example", name="Ana", active=True):
+        self.members[staff_id] = {"staff_id": staff_id, "email": email, "name": name, "active": active,
+                                  "created_at": self.now(), "last_login_at": None}
+        return self.members[staff_id]
+
+    def install(self, monkeypatch):
+        import uuid
+
+        from app.services import staff as st
+
+        fake = self
+
+        async def get_staff(conn, staff_id):
+            m = fake.members.get(staff_id)
+            return dict(m) if m else None
+
+        async def active_staff(conn, staff_id):
+            m = fake.members.get(staff_id)
+            return dict(m) if m and m["active"] else None
+
+        async def list_staff(conn):
+            return [{**m, "passkeys": len(fake.f2.passkeys.get(i, []))} for i, m in sorted(fake.members.items())]
+
+        async def create_staff(conn, *, email, name, created_by):
+            email = email.strip().lower()
+            if any(m["email"].lower() == email for m in fake.members.values()):
+                raise st.StaffExists(email)
+            return dict(fake.add(f"STF-{len(fake.members) + 1:06d}", email, name.strip()))
+
+        async def set_active(conn, staff_id, active):
+            if staff_id not in fake.members:
+                return None
+            actives = [i for i, m in fake.members.items() if m["active"]]
+            if not active and actives == [staff_id]:
+                raise st.LastActiveStaff(staff_id)
+            fake.members[staff_id]["active"] = active
+            return dict(fake.members[staff_id])
+
+        async def record_login(conn, staff_id):
+            fake.logins.append(staff_id)
+            fake.members[staff_id]["last_login_at"] = fake.now()
+
+        async def remove_passkeys(conn, staff_id):
+            return len(fake.f2.passkeys.pop(staff_id, []))
+
+        async def issue_invite(conn, staff_id):
+            for inv in fake.invites.values():
+                if inv["staff_id"] == staff_id:
+                    inv["used"] = True
+            token = f"inv{len(fake.invites)}" + "y" * 40
+            fake.invites[token] = {"staff_id": staff_id, "used": False, "expired": False}
+            return token
+
+        async def live_invite(conn, token, *, lock=False):
+            inv = fake.invites.get(token)
+            if inv is None or inv["used"] or inv["expired"]:
+                return None
+            m = fake.members.get(inv["staff_id"])
+            if not m or not m["active"]:
+                return None
+            return {"staff_id": m["staff_id"], "email": m["email"], "name": m["name"]}
+
+        async def use_invite(conn, token):
+            fake.invites[token]["used"] = True
+
+        async def passkey_by_credential(conn, credential_id):
+            for subject, keys in fake.f2.passkeys.items():
+                for p in keys:
+                    if p["credential_id"] == credential_id:
+                        return {"id": p["id"], "subject": subject, "public_key": p["public_key"], "sign_count": p["sign_count"]}
+            return None
+
+        async def start_login(conn, login_challenge, challenge):
+            flow_id = str(uuid.uuid4())
+            fake.flows[flow_id] = {"purpose": "staff_login", "subject": "", "challenge": challenge, "binding": login_challenge}
+            return flow_id
+
+        async def start_registration(conn, staff_id, token, challenge):
+            for k in [k for k, f in fake.flows.items() if f["subject"] == staff_id and f["purpose"] == "staff_register"]:
+                del fake.flows[k]
+            flow_id = str(uuid.uuid4())
+            fake.flows[flow_id] = {"purpose": "staff_register", "subject": staff_id, "challenge": challenge,
+                                   "binding": st.invite_binding(token)}
+            return flow_id
+
+        async def take_flow(conn, flow_id, purpose, binding):
+            f = fake.flows.get(flow_id)
+            if f is None or f["purpose"] != purpose or f["binding"] != binding:
+                return None
+            del fake.flows[flow_id]
+            return {"subject": f["subject"], "challenge": f["challenge"]}
+
+        for fn in (get_staff, active_staff, list_staff, create_staff, set_active, record_login, remove_passkeys,
+                   issue_invite, live_invite, use_invite, passkey_by_credential, start_login, start_registration, take_flow):
+            monkeypatch.setattr(st, fn.__name__, fn)
+        return self
+
+
+@pytest.fixture
+def fake_staff(monkeypatch, fake_2fa):
+    return FakeStaff(fake_2fa).install(monkeypatch)

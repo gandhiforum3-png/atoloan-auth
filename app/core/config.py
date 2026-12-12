@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     # (email + password, checked by dealer-hub), comma-separated
     customer_clients: str = "customer-web"
     dealer_clients: str = "dealer-web"
+    # Hydra client ids whose users are Atoloan staff: a passkey alone, no password or
+    # email (auth plan step 5c). They're invited by email to create their passkey.
+    staff_clients: str = "staff-web"
+    # The staff admin site, where an invite sends a new staff member once their passkey exists
+    admin_site_url: str = "http://localhost:5176"
+    staff_invite_hours: int = 72
 
     # dealer-hub-backend: dealer passwords live there until dealer accounts are
     # redesigned (step 5). Called with a service token (scope dealers:authenticate).
@@ -91,6 +97,12 @@ class Settings(BaseSettings):
     def dealer_client_ids(self) -> set[str]:
         # A client can't be both: customer wins, so a typo can't give customers the dealer form
         return {c.strip() for c in self.dealer_clients.split(",") if c.strip()} - self.customer_client_ids
+
+    @property
+    def staff_client_ids(self) -> set[str]:
+        # Never also a customer or dealer client: those sign in very differently
+        return ({c.strip() for c in self.staff_clients.split(",") if c.strip()}
+                - self.customer_client_ids - self.dealer_client_ids)
 
 
 @lru_cache

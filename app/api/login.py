@@ -6,6 +6,8 @@ GET  /login?login_challenge=…     Hydra sends the browser here. A remembered b
                                   still active; otherwise the sign-in form for the app:
                                     customer apps (CUSTOMER_CLIENTS): email -> 6-digit code
                                     dealer apps (DEALER_CLIENTS):     email + password
+                                    staff apps (STAFF_CLIENTS):       a passkey alone
+                                                                      (app/api/staff.py)
 POST /login/email                 Customers: Turnstile, then email a 6-digit code.
 POST /login/code                  Customers: check the code.
 POST /login/dealer                Dealers: dealer-hub checks the password, then the passkey
@@ -34,12 +36,13 @@ from app.db import get_engine
 from app.integrations import dealer_hub, hydra
 from app.integrations.email import send_disabled_notice, send_login_code
 from app.services import customers, second_factor
+from app.services import staff as staff_service
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["login"])
 
-Kind = Literal["customer", "dealer"]
+Kind = Literal["customer", "dealer", "staff"]
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _CODE = re.compile(r"^\d{6}$")
@@ -48,7 +51,7 @@ _MAX_CHALLENGE = 4096
 _CHALLENGE = Query(..., min_length=1, max_length=_MAX_CHALLENGE)
 # RFC 8176 authentication methods: a one-time password (the emailed code) / a password,
 # plus a hardware-bound key (the passkey) for dealers who have one
-_AMR: dict[Kind, list[str]] = {"customer": ["otp"], "dealer": ["pwd"]}
+_AMR: dict[Kind, list[str]] = {"customer": ["otp"], "dealer": ["pwd"], "staff": ["hwk"]}
 AMR_PASSKEY = ["pwd", "hwk"]
 # A sign-in remembered for less than this isn't remembered at all
 _MIN_REMEMBER = 60
@@ -73,6 +76,8 @@ def _kind_of(client_id: str | None) -> Kind | None:
         return "customer"
     if client_id in settings.dealer_client_ids:
         return "dealer"
+    if client_id in settings.staff_client_ids:
+        return "staff"
     return None
 
 
@@ -131,6 +136,9 @@ async def _still_active(kind: Kind, subject: str) -> bool | None:
     if kind == "customer":
         async with get_engine().connect() as conn:
             return await customers.active_customer(conn, subject) is not None
+    if kind == "staff":
+        async with get_engine().connect() as conn:
+            return await staff_service.active_staff(conn, subject) is not None
     try:
         return await dealer_hub.get_user(subject) is not None
     except dealer_hub.DealerHubUnavailable:
@@ -169,6 +177,10 @@ async def login_page(request: Request, login_challenge: str = _CHALLENGE, lang: 
             return await _accept(request, login_challenge, lang, kind, subject, remember_until=deadline)
         return await _accept(request, login_challenge, lang, kind, subject)
 
+    if kind == "staff":
+        from app.api.staff import staff_login_page  # it imports this module
+
+        return await staff_login_page(request, lang, login_challenge)
     return render(request, _FORM[kind], lang, challenge=login_challenge)
 
 

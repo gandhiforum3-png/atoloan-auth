@@ -37,20 +37,23 @@ SERVICES = {"atoloan-api", "dealer-hub", "bank-finder", "atoloans-auth"}
 
 
 def _repo_clients():
-    names = {f"{app}_{part}" for app in ("CUSTOMER_WEB", "DEALER_WEB") for part in ("CLIENT_SECRET", "REDIRECT_URI", "POST_LOGOUT_URI")}
+    names = {f"{app}_{part}" for app in ("CUSTOMER_WEB", "DEALER_WEB", "STAFF_WEB")
+             for part in ("CLIENT_SECRET", "REDIRECT_URI", "POST_LOGOUT_URI")}
     names |= {f"{s.upper().replace('-', '_')}_CLIENT_SECRET" for s in SERVICES}
     return {c["client_id"]: c for c in hydra_clients.load_clients(env={n: "v" for n in names})}
 
 
 def test_repo_clients_need_only_env_values():
     clients = _repo_clients()
-    assert set(clients) == {"customer-web", "dealer-web"} | SERVICES
-    for c in (clients["customer-web"], clients["dealer-web"]):
+    assert set(clients) == {"customer-web", "dealer-web", "staff-web"} | SERVICES
+    for c in (clients["customer-web"], clients["dealer-web"], clients["staff-web"]):
         assert c["skip_consent"] is True and c["access_token_strategy"] == "jwt"
         assert c["token_endpoint_auth_method"] == "client_secret_basic"
         assert "implicit" not in c["grant_types"] and c["response_types"] == ["code"]
     # Each app's tokens are for its own API, so a customer token is useless at dealer-hub
     assert clients["customer-web"]["audience"] != clients["dealer-web"]["audience"]
+    # Staff tokens are for the admin API only (auth plan step 5c)
+    assert clients["staff-web"]["audience"] == ["atoloans-admin-api"]
 
 
 def test_service_clients_only_get_service_tokens():
@@ -67,6 +70,7 @@ def test_service_clients_only_get_service_tokens():
     assert clients["atoloans-auth"]["scope"] == "dealers:authenticate"
     assert "sessions:revoke" in clients["dealer-hub"]["scope"].split()
     assert {"passkeys:read", "passkeys:reset"} <= set(clients["dealer-hub"]["scope"].split())
+    assert {"staff:read", "staff:manage"} <= set(clients["dealer-hub"]["scope"].split())
 
 
 def _keys_admin(existing):
