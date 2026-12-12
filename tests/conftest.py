@@ -35,6 +35,7 @@ class FakeHydra:
                         "requested_scope": ["openid", "email"], "requested_access_token_audience": []}
         self.gone = False
         self.down = False
+        self.revoke_down = False
 
     def _check(self):
         from app.integrations import hydra
@@ -71,8 +72,13 @@ class FakeHydra:
         async def accept_logout(challenge):
             self.calls.append(("accept_logout", challenge)); return "http://hydra/after-logout"
 
+        async def revoke_login_session(sid):
+            if self.revoke_down:
+                raise hydra.HydraUnavailable("x")
+            self.calls.append(("revoke_login_session", sid))
+
         for fn in (get_login_request, accept_login, reject_login, get_consent_request, accept_consent,
-                   reject_consent, get_logout_request, accept_logout):
+                   reject_consent, get_logout_request, accept_logout, revoke_login_session):
             monkeypatch.setattr(hydra, fn.__name__, fn)
         return self
 
