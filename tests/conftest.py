@@ -90,7 +90,10 @@ def fake_db(monkeypatch):
     """No Postgres: get_engine() hands out a dummy connection; the customers
     service functions are replaced per test through the returned dict."""
     import app.api.consent as consent_api
+    import app.api.internal as internal_api
     import app.api.login as login_api
+    import app.api.passkey_login as passkey_api
+    import app.api.reset as reset_api
     from app.services import customers
 
     @asynccontextmanager
@@ -104,7 +107,7 @@ def fake_db(monkeypatch):
         def connect(self):
             return _conn()
 
-    for module in (login_api, consent_api):
+    for module in (login_api, consent_api, passkey_api, reset_api, internal_api):
         monkeypatch.setattr(module, "get_engine", lambda: Engine())
 
     state = {"code": "123456", "verify": "ok", "account": {"id": 7, "email": "jane@example.com"}, "issued": [], "sent": []}
@@ -129,3 +132,151 @@ def fake_db(monkeypatch):
     monkeypatch.setattr(login_api, "send_login_code", lambda to, code, lang: state["sent"].append((to, code, lang)))
     monkeypatch.setattr(login_api, "send_disabled_notice", lambda to, lang: state["sent"].append((to, None, lang)))
     return state
+
+
+class FakeSecondFactor:
+    """app.services.second_factor without Postgres: passkeys, deadlines, flows, codes."""
+
+    CODE = "246810"
+
+    def __init__(self):
+        from datetime import datetime, timedelta, timezone
+
+        self.now = lambda: datetime.now(timezone.utc)
+        self.td = timedelta
+        self.passkeys = {}   # subject -> [{id, credential_id, public_key, sign_count, transports}]
+        self.deadlines = {}  # subject -> datetime
+        self.flows = {}      # id -> {subject, purpose, challenge, login_challenge, created_at, expires_at}
+        self.codes = []      # {subject, login_challenge, code, attempts, live}
+        self.code_limited = False
+        self.uses = []
+
+    def install(self, monkeypatch):
+        import uuid
+
+        from app.services import second_factor as sf
+
+        fake = self
+
+        async def passkeys_of(conn, subject):
+            return [dict(p) for p in fake.passkeys.get(subject, [])]
+
+        async def passkey_for_use(conn, subject, credential_id):
+            return next((dict(p) for p in fake.passkeys.get(subject, []) if p["credential_id"] == credential_id), None)
+
+        async def record_use(conn, passkey_id, sign_count):
+            fake.uses.append((passkey_id, sign_count))
+
+        async def add_passkey(conn, subject, *, credential_id, public_key, sign_count, transports, aaguid, name):
+            from sqlalchemy.exc import IntegrityError
+
+            if any(p["credential_id"] == credential_id for ps in fake.passkeys.values() for p in ps):
+                raise IntegrityError("INSERT", {}, Exception("duplicate credential_id"))
+            fake.passkeys.setdefault(subject, []).append(
+                {"id": len(fake.uses) + 100, "credential_id": credential_id, "public_key": public_key,
+                 "sign_count": sign_count, "transports": transports})
+
+        async def remove_passkeys(conn, subject):
+            n = len(fake.passkeys.pop(subject, []))
+            fake.deadlines[subject] = fake.now() + sf.grace()
+            return n
+
+        async def enroll_deadline(conn, subject):
+            return fake.deadlines.setdefault(subject, fake.now() + sf.grace())
+
+        async def status(conn, subjects):
+            return {s: {"passkeys": len(fake.passkeys.get(s, [])), "enroll_deadline": fake.deadlines.get(s)}
+                    for s in subjects if s in fake.passkeys or s in fake.deadlines}
+
+        async def start_flow(conn, subject, purpose, login_challenge, challenge=None):
+            for k in [k for k, f in fake.flows.items() if f["subject"] == subject and f["purpose"] == purpose]:
+                del fake.flows[k]
+            flow_id = str(uuid.uuid4())
+            fake.flows[flow_id] = {"subject": subject, "purpose": purpose, "challenge": challenge,
+                                   "login_challenge": login_challenge, "expired": False}
+            return flow_id
+
+        async def get_flow(conn, flow_id, purpose, login_challenge):
+            f = fake.flows.get(flow_id)
+            if f is None or f["purpose"] != purpose or f["login_challenge"] != login_challenge or f["expired"]:
+                return None
+            return {"id": flow_id, **f}
+
+        async def set_flow_challenge(conn, flow_id, challenge):
+            fake.flows[flow_id]["challenge"] = challenge
+
+        async def end_flow(conn, flow_id):
+            fake.flows.pop(flow_id, None)
+
+        async def issue_code(conn, subject, login_challenge):
+            if fake.code_limited:
+                raise sf.CodeRateLimited(subject)
+            for c in fake.codes:
+                if c["subject"] == subject:
+                    c["live"] = False
+            fake.codes.append({"subject": subject, "login_challenge": login_challenge, "code": fake.CODE,
+                               "attempts": 0, "live": True})
+            return fake.CODE
+
+        async def check_code(conn, subject, login_challenge, code):
+            live = [c for c in fake.codes if c["subject"] == subject and c["login_challenge"] == login_challenge and c["live"]]
+            if not live or live[-1]["attempts"] >= sf.CODE_MAX_ATTEMPTS:
+                return "expired"
+            if live[-1]["code"] == code:
+                live[-1]["live"] = False
+                return "ok"
+            live[-1]["attempts"] += 1
+            return "wrong"
+
+        for fn in (passkeys_of, passkey_for_use, record_use, add_passkey, remove_passkeys, enroll_deadline, status,
+                   start_flow, get_flow, set_flow_challenge, end_flow, issue_code, check_code):
+            monkeypatch.setattr(sf, fn.__name__, fn)
+        return self
+
+
+@pytest.fixture
+def fake_2fa(monkeypatch):
+    return FakeSecondFactor().install(monkeypatch)
+
+
+class FakeResets:
+    """app.services.password_resets without Postgres."""
+
+    def __init__(self):
+        self.links = {}  # token -> {subject, email, used, expired}
+        self.limited = False
+        self.issued = []
+
+    def install(self, monkeypatch):
+        from app.services import password_resets as pr
+
+        fake = self
+
+        async def issue(conn, *, subject, email, ip):
+            if fake.limited:
+                raise pr.ResetRateLimited(email)
+            token = f"tok{len(fake.links)}" + "x" * 40
+            fake.links[token] = {"subject": subject, "email": email, "used": False, "expired": False}
+            fake.issued.append((subject, email, ip))
+            return token
+
+        async def live(conn, token, *, lock=False):
+            link = fake.links.get(token)
+            if link is None or link["used"] or link["expired"]:
+                return None
+            return {"subject": link["subject"], "email": link["email"]}
+
+        async def use(conn, token):
+            subject = fake.links[token]["subject"]
+            for link in fake.links.values():
+                if link["subject"] == subject:
+                    link["used"] = True
+
+        for fn in (issue, live, use):
+            monkeypatch.setattr(pr, fn.__name__, fn)
+        return self
+
+
+@pytest.fixture
+def fake_resets(monkeypatch):
+    return FakeResets().install(monkeypatch)

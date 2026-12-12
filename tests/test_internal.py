@@ -25,7 +25,7 @@ def client():
 
 @pytest.fixture
 def revoked(monkeypatch):
-    service_auth._require_session_revoker.cache_clear()
+    service_auth._requirement.cache_clear()
     monkeypatch.setattr(service_auth, "verifier", lambda: verifier("atoloans-auth"))
     calls = []
 
@@ -129,3 +129,66 @@ def test_a_hydra_error_is_unavailable(monkeypatch):
     _fake_admin(monkeypatch, {"/admin/oauth2/auth/sessions/consent": 500})
     with pytest.raises(hydra.HydraUnavailable):
         asyncio.run(hydra.revoke_subject_sessions("DLR-000007"))
+
+
+# --- Passkey status and reset (auth plan step 5b) ---
+
+def _token(scope, client_id="dealer-hub"):
+    return {"Authorization": f"Bearer {service_token(client_id, [scope], 'atoloans-auth')}"}
+
+
+@pytest.fixture
+def internal(monkeypatch, fake_db, fake_2fa):
+    service_auth._requirement.cache_clear()
+    monkeypatch.setattr(service_auth, "verifier", lambda: verifier("atoloans-auth"))
+    calls = []
+
+    async def revoke_subject_sessions(subject):
+        calls.append(subject)
+
+    monkeypatch.setattr(hydra, "revoke_subject_sessions", revoke_subject_sessions)
+    return calls
+
+
+def test_passkey_status(client, internal, fake_2fa):
+    from datetime import datetime, timezone
+
+    deadline = datetime(2027, 1, 5, tzinfo=timezone.utc)
+    fake_2fa.passkeys["USR-000001"] = [{"id": 1, "credential_id": b"a", "public_key": b"k", "sign_count": 0, "transports": None}] * 2
+    fake_2fa.deadlines["USR-000002"] = deadline
+    resp = client.post("/internal/passkeys/status", json={"user_ids": ["USR-000001", "USR-000002", "USR-000003"]},
+                       headers=_token("passkeys:read"))
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "USR-000001": {"passkeys": 2, "enroll_deadline": None},
+        "USR-000002": {"passkeys": 0, "enroll_deadline": "2027-01-05T00:00:00Z"},
+        "USR-000003": {"passkeys": 0, "enroll_deadline": None},
+    }
+
+
+def test_passkey_status_limits(client, internal):
+    assert client.post("/internal/passkeys/status", json={"user_ids": ["DLR-000001"]}, headers=_token("passkeys:read")).status_code == 422
+    ids = [f"USR-{i:06d}" for i in range(201)]
+    assert client.post("/internal/passkeys/status", json={"user_ids": ids}, headers=_token("passkeys:read")).status_code == 422
+
+
+def test_passkey_reset(client, internal, fake_2fa):
+    fake_2fa.passkeys["USR-000001"] = [{"id": 1, "credential_id": b"a", "public_key": b"k", "sign_count": 0, "transports": None}]
+    resp = client.delete("/internal/users/USR-000001/passkeys", headers=_token("passkeys:reset"))
+    assert resp.status_code == 204
+    assert "USR-000001" not in fake_2fa.passkeys and "USR-000001" in fake_2fa.deadlines  # a fresh setup window
+    assert internal == ["USR-000001"]  # and their sessions end
+
+
+@pytest.mark.parametrize("method,path,needs", [
+    ("post", "/internal/passkeys/status", "passkeys:read"),
+    ("delete", "/internal/users/USR-000001/passkeys", "passkeys:reset"),
+    ("post", "/internal/users/USR-000001/revoke-sessions", "sessions:revoke"),
+])
+def test_each_route_needs_its_own_scope(client, internal, fake_2fa, method, path, needs):
+    kwargs = {"json": {"user_ids": ["USR-000001"]}} if path.endswith("status") else {}
+    for scope in ("passkeys:read", "passkeys:reset", "sessions:revoke"):
+        status = getattr(client, method)(path, headers=_token(scope), **kwargs).status_code
+        assert (status < 400) == (scope == needs), (scope, status)
+    assert getattr(client, method)(path, headers=_token(needs, "bank-finder"), **kwargs).status_code == 403
+    assert getattr(client, method)(path, headers={**_token(needs), "X-Real-IP": "203.0.113.9"}, **kwargs).status_code == 404

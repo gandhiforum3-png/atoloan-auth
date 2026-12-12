@@ -8,14 +8,18 @@ GET  /login?login_challenge=…     Hydra sends the browser here. A remembered b
                                     dealer apps (DEALER_CLIENTS):     email + password
 POST /login/email                 Customers: Turnstile, then email a 6-digit code.
 POST /login/code                  Customers: check the code.
-POST /login/dealer                Dealers: dealer-hub checks the password.
+POST /login/dealer                Dealers: dealer-hub checks the password, then the passkey
+                                  step (app/api/passkey_login.py): use one, or set one up
+                                  (put off for up to DEALER_PASSKEY_GRACE_DAYS).
 
 On success the login is accepted with Hydra and the browser goes back to Hydra (303).
 A login for any other client is rejected back to it.
 """
 import asyncio
 import logging
+import math
 import re
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Form, Query, Request
@@ -23,12 +27,13 @@ from fastapi.responses import RedirectResponse
 
 from app.api.pages import message_page, render
 from app.copy import pick_language
+from app.core import webauthn_ceremony
 from app.core.captcha import CaptchaFailed, CaptchaUnavailable, client_ip, verify_captcha
 from app.core.config import get_settings
 from app.db import get_engine
 from app.integrations import dealer_hub, hydra
 from app.integrations.email import send_disabled_notice, send_login_code
-from app.services import customers
+from app.services import customers, second_factor
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +46,12 @@ _CODE = re.compile(r"^\d{6}$")
 # Hydra v26 challenges are stateless encrypted blobs, ~1.7 KB
 _MAX_CHALLENGE = 4096
 _CHALLENGE = Query(..., min_length=1, max_length=_MAX_CHALLENGE)
-# RFC 8176 authentication methods: a one-time password (the emailed code) / a password
+# RFC 8176 authentication methods: a one-time password (the emailed code) / a password,
+# plus a hardware-bound key (the passkey) for dealers who have one
 _AMR: dict[Kind, list[str]] = {"customer": ["otp"], "dealer": ["pwd"]}
+AMR_PASSKEY = ["pwd", "hwk"]
+# A sign-in remembered for less than this isn't remembered at all
+_MIN_REMEMBER = 60
 _FORM: dict[Kind, str] = {"customer": "email.html", "dealer": "dealer.html"}
 
 
@@ -95,13 +104,20 @@ async def _login_request(request: Request, challenge: str, lang: str, want: Kind
     return login, kind
 
 
-async def _accept(request: Request, challenge: str, lang: str, kind: Kind, subject: str) -> RedirectResponse:
+async def _accept(request: Request, challenge: str, lang: str, kind: Kind, subject: str, *,
+                  amr: list[str] | None = None, remember_until: datetime | None = None) -> RedirectResponse:
+    """`remember_until`: Hydra must forget this sign-in by then (a dealer who put off
+    their passkey is remembered no longer than their setup deadline)."""
+    remember_for = get_settings().login_remember_seconds
+    if remember_until is not None:
+        remember_for = min(remember_for, int((remember_until - datetime.now(timezone.utc)).total_seconds()))
     try:
         return _redirect(await hydra.accept_login(
             challenge,
             subject=subject,
-            remember_for=get_settings().login_remember_seconds,
-            amr=_AMR[kind],
+            remember_for=max(remember_for, 0),
+            remember=remember_for >= _MIN_REMEMBER,
+            amr=amr or _AMR[kind],
             context={"typ": kind},
         ))
     except hydra.ChallengeGone:
@@ -139,6 +155,18 @@ async def login_page(request: Request, login_challenge: str = _CHALLENGE, lang: 
             return message_page(request, lang, "unavailable", 503)
         if not active:
             return await _reject(request, login_challenge, lang, "account unavailable")
+        if kind == "dealer":
+            # Remembered dealer sessions are safe to resume: adding a passkey ends every
+            # earlier session, and one that put the passkey off is remembered no longer
+            # than the setup deadline. Past the deadline without a passkey: sign in again.
+            async with get_engine().begin() as conn:
+                has_passkey = bool(await second_factor.passkeys_of(conn, subject))
+                deadline = None if has_passkey else await second_factor.enroll_deadline(conn, subject)
+            if has_passkey:
+                return await _accept(request, login_challenge, lang, kind, subject, amr=AMR_PASSKEY)
+            if deadline <= datetime.now(timezone.utc):
+                return render(request, _FORM[kind], lang, challenge=login_challenge)
+            return await _accept(request, login_challenge, lang, kind, subject, remember_until=deadline)
         return await _accept(request, login_challenge, lang, kind, subject)
 
     return render(request, _FORM[kind], lang, challenge=login_challenge)
@@ -259,5 +287,38 @@ async def dealer_login(
         return message_page(request, lang, "unavailable", 503)
     if dealer is None:
         return again("wrong_password", 401)
-    # The token subject is the person (USR-…), not the dealership: several users share a dealer_id
-    return await _accept(request, login_challenge, lang, "dealer", dealer["user_id"])
+    # The token subject is the person (USR-…), not the dealership: several users share a dealer_id.
+    # Not accepted yet: the passkey comes next. The flow row records who passed the password.
+    subject = dealer["user_id"]
+    async with get_engine().begin() as conn:
+        passkeys = await second_factor.passkeys_of(conn, subject)
+        if passkeys:
+            challenge = webauthn_ceremony.new_challenge()
+            flow = await second_factor.start_flow(conn, subject, "passkey_login", login_challenge, challenge)
+        else:
+            deadline = await second_factor.enroll_deadline(conn, subject)
+            flow = await second_factor.start_flow(conn, subject, "passkey_register", login_challenge)
+    if passkeys:
+        return passkey_page(request, lang, login_challenge, flow, "login",
+                            webauthn_ceremony.authentication_options(challenge=challenge, passkeys=passkeys))
+    return setup_page(request, lang, login_challenge, flow, deadline)
+
+
+# --- Dealer second-factor pages (used here and by app/api/passkey_login.py) ---
+
+def days_left(deadline: datetime) -> int:
+    return max(math.ceil((deadline - datetime.now(timezone.utc)).total_seconds() / 86400), 0)
+
+
+def setup_page(request: Request, lang: str, challenge: str, flow: str, deadline: datetime,
+               error: str | None = None, status_code: int = 200):
+    """No passkey yet: set one up now, or later while the setup period lasts."""
+    days = days_left(deadline)
+    return render(request, "passkey_setup.html", lang, status_code=status_code, challenge=challenge, flow=flow,
+                  can_defer=deadline > datetime.now(timezone.utc), days=days, error=error)
+
+
+def passkey_page(request: Request, lang: str, challenge: str, flow: str, mode: Literal["login", "register"], options: str,
+                 error: str | None = None, status_code: int = 200, can_defer: bool = False, days: int = 0):
+    return render(request, "passkey.html", lang, status_code=status_code, challenge=challenge, flow=flow,
+                  mode=mode, options=options, error=error, can_defer=can_defer, days=days)

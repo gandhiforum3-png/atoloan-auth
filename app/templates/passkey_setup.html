@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ t.setup_title }}{% endblock %}
+{% block content %}
+<h1>{{ t.setup_title }}</h1>
+<p class="lead">{{ t.setup_lead }}</p>
+{% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
+{% if can_defer %}<p>{{ t.setup_days_left.format(days=days) }}</p>{% else %}<p><strong>{{ t.setup_required_lead }}</strong></p>{% endif %}
+<form method="post" action="/login/passkey/setup">
+  <input type="hidden" name="login_challenge" value="{{ challenge }}">
+  <input type="hidden" name="flow" value="{{ flow }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <button type="submit" autofocus>{{ t.setup_now }}</button>
+</form>
+{% if can_defer %}
+<form method="post" action="/login/passkey/later">
+  <input type="hidden" name="login_challenge" value="{{ challenge }}">
+  <input type="hidden" name="flow" value="{{ flow }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <button type="submit" class="secondary">{{ t.setup_later.format(days=days) }}</button>
+</form>
+{% endif %}
+{% endblock %}

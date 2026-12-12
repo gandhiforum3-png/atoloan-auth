@@ -32,10 +32,14 @@ def verifier() -> TokenVerifier:
 
 
 @lru_cache
-def _require_session_revoker() -> Authenticated:
-    return Authenticated(verifier(), service=True, scopes={"sessions:revoke"}, clients={"dealer-hub"})
+def _requirement(scope: str) -> Authenticated:
+    return Authenticated(verifier(), service=True, scopes={scope}, clients={"dealer-hub"})
+
+
+async def require_dealer_hub_scope(request, scope: str):
+    """dealer-hub's service token with this scope (401 / 403 / 503 otherwise)."""
+    return await _requirement(scope)(request)
 
 
 async def require_session_revoker(request):
-    """dealer-hub's service token with scope sessions:revoke (401 / 403 / 503 otherwise)."""
-    return await _require_session_revoker()(request)
+    return await require_dealer_hub_scope(request, "sessions:revoke")

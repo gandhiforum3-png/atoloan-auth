@@ -18,12 +18,49 @@ services check the access token (ES256 JWT, 5 minutes) against Hydra's JWKS
 
 Today:
 - **customers** (email code), for clients in `CUSTOMER_CLIENTS`;
-- **dealers** (email and password), for clients in `DEALER_CLIENTS`.
+- **dealers** (email and password, then a passkey), for clients in `DEALER_CLIENTS`.
 
 Dealer passwords stay in dealer-hub-backend until dealer accounts are redesigned (several users
 per dealership, roles, a second factor: auth plan step 5). atoloans-auth checks them through
 dealer-hub's `/internal/auth` routes. Only atoloans-auth's own service token (scope `dealers:authenticate`) may
 call those routes, and dealer-hub throttles failed sign-ins per email and per browser address.
+
+## Dealer passkeys and password reset (auth plan step 5b)
+
+After dealer-hub accepts the password, the login isn't accepted yet. A row in
+`auth_challenges` (bound to Hydra's `login_challenge`) records who passed it, and the
+browser only carries that row's id.
+
+- **Has a passkey:** a WebAuthn assertion with only their passkeys allowed. On success the
+  sign count is updated (a count that goes backwards, a cloned authenticator, fails) and
+  the login is accepted with `amr` `["pwd","hwk"]`.
+- **No passkey yet:** the first time, they get a setup deadline of
+  `DEALER_PASSKEY_GRACE_DAYS` (14). Until then they can choose *Later*: the login is
+  accepted with `amr` `["pwd"]`, and Hydra remembers it no longer than the deadline. After
+  it, setup is required.
+- **Setup:** a 6-digit code is emailed (10 minutes, 5 tries, one every 30 seconds and 5 an
+  hour, HMAC-stored like customer codes). Then a WebAuthn registration (a discoverable
+  credential and user verification where the device can, none already registered). Adding
+  a passkey **ends every earlier Hydra session** of the dealer, so any browser Hydra still
+  remembers signed in with the passkey. That is why a remembered dealer with a passkey goes
+  straight back.
+- **Lost passkey:** the dealership's owner resets it in Dealer Hub. dealer-hub calls
+  `DELETE /internal/users/{id}/passkeys`, which removes their passkeys, starts a fresh setup
+  period and ends their sessions.
+- **Relying party:** RP ID is `PUBLIC_URL`'s host; the expected origin is `PUBLIC_URL`.
+- **Pages:** server-rendered (`templates/passkey*.html`). The ceremony runs in
+  `static/passkey.js`, with no inline script, so the CSP is unchanged.
+
+Password reset: *Forgot your password?* on the dealer form leads to `/reset`.
+- **The request:** the email with Turnstile (`action` `reset`). The answer is always the
+  same, and dealer-hub's lookup and the email happen after the response, so neither the
+  words nor the timing say whether the email has an account.
+- **The link:** `/reset/{token}`. The 32-byte token is stored as SHA-256 only, works once,
+  for 30 minutes. At most 3 links an hour per email and 10 per requesting address, counted
+  over links actually sent.
+- **Setting the password:** dealer-hub sets it and its rules apply; its 422 detail is shown.
+  Every open link of the user is spent, and every Hydra session ends.
+- **The passkey:** still asked for at the next sign-in.
 
 Services check the access tokens with [`client/`](client/README.md) (`atoloans-auth-client`). Browsers reach them through the gateway below. Next in step 2: the Kubernetes manifests.
 
@@ -33,7 +70,7 @@ Services check the access tokens with [`client/`](client/README.md) (`atoloans-a
 |---|---|---|
 | Access, customer (JWT, ES256) | 5 min | `iss`, `sub` (account id), `aud` (`atoloans-api`), `scp`, `typ` = `customer`, `email` |
 | Access, dealer (JWT, ES256) | 5 min | `sub` = the user (`USR-…`), `aud` (`atoloans-dealer-api`), `typ` = `dealer`, `dealer_id` (their dealership), `dealer_role` (`owner`, `manager` or `staff`), `email`, `roles` (`dealer`, plus `admin` for Atoloan staff until step 5c) |
-| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers, `["pwd"]` dealers), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `dealer_role`, `name` |
+| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers; dealers `["pwd","hwk"]` with a passkey, `["pwd"]` during the setup period), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `dealer_role`, `name` |
 | Refresh (opaque) | 12 h | Rotates on every use; reusing an old one revokes the whole chain |
 
 Each app's tokens carry its own audience, so a customer token is refused by the dealer API and
@@ -97,7 +134,7 @@ allowed only the audiences and scopes it needs:
 | `atoloan-api` | rate-sheets | `atoloans-rate-sheets` | `ratesheets:parse`, `ratesheets:ingest` |
 | `dealer-hub` | atoloan-api | `atoloans-api` | `creditunions:read`, `creditunions:write`, `ratesheets:upload`, `loanapplications:read`, `customers:admin` |
 | `dealer-hub` | bank-finder | `atoloans-bank-finder` | `softpull:run`, `creditreports:read` |
-| `dealer-hub` | this service | `atoloans-auth` | `sessions:revoke` |
+| `dealer-hub` | this service | `atoloans-auth` | `sessions:revoke`, `passkeys:read`, `passkeys:reset` |
 | `bank-finder` | dealer-hub | `atoloans-dealer-api` | `banknetwork:read` |
 | `atoloans-auth` | dealer-hub | `atoloans-dealer-api` | `dealers:authenticate` |
 
@@ -113,11 +150,20 @@ no token exchange (RFC 8693), so the dealer's token itself is the proof. See `cl
 | `GET /login?login_challenge=` | The app's sign-in form (customer email, or dealer email and password); a browser Hydra remembers goes straight back, after checking the account is still active |
 | `POST /login/email` | Customers: Turnstile, then email a code (5 per hour per email) |
 | `POST /login/code` | Customers: check the code (5 tries per code, 10 per day per email), accept the login with Hydra |
-| `POST /login/dealer` | Dealers: dealer-hub checks the password; accept the login with Hydra |
+| `POST /login/dealer` | Dealers: dealer-hub checks the password, then the passkey step (not accepted yet) |
+| `POST /login/passkey/verify` | Dealers with a passkey: check the WebAuthn assertion, accept the login |
+| `POST /login/passkey/later` | No passkey, within the setup period: accept the login without one |
+| `POST /login/passkey/setup` | No passkey: email a 6-digit setup code |
+| `POST /login/passkey/code` | Check the setup code, then the passkey creation page |
+| `POST /login/passkey/register` | Check and store the new passkey, end every earlier session, accept the login |
+| `GET`, `POST /reset` | Dealers: ask for a password reset link (Turnstile; the same answer for every email) |
+| `GET`, `POST /reset/{token}` | Dealers: choose a new password with a live link |
 | `GET /consent?consent_challenge=` | Our own clients only (`skip_consent`); re-checks the account; sets token claims |
 | `GET /logout?logout_challenge=` | Accepts and returns to Hydra |
 | `GET /error` | Hydra's error page |
 | `POST /internal/users/{user_id}/revoke-sessions` | dealer-hub's service token only (scope `sessions:revoke`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer user after a password change or reset, a role change, or a deactivation (of the user or their dealership). Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
+| `POST /internal/passkeys/status` | dealer-hub (scope `passkeys:read`): `{"user_ids": [...]}` (at most 200 `USR-…`) → `{id: {passkeys, enroll_deadline}}` for its user list |
+| `DELETE /internal/users/{user_id}/passkeys` | dealer-hub (scope `passkeys:reset`): remove the user's passkeys, start a fresh setup period, end their sessions |
 | `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
 
 Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),
@@ -128,6 +174,15 @@ a strict CSP, no framing. Form posts are refused unless `Origin` is this service
 The shared atoloan PostgreSQL: reads and writes `users` and `customer_login_codes`, whose
 schema atoloan-backend owns (`scripts/run_migrations.py`). This service is the only one that
 issues and checks sign-in codes. Hydra keeps its own data in a separate database (`hydra`).
+
+Dealer passkeys and resets, in the same database (schema also atoloan-backend's):
+
+| Table | What it holds |
+|---|---|
+| `auth_passkeys` | one row per passkey: `subject` (`USR-…`), `credential_id` (unique), COSE `public_key`, `sign_count`, `transports`, `aaguid` |
+| `auth_second_factor` | `subject` → `enroll_deadline`, set the first time a dealer without a passkey signs in |
+| `auth_challenges` | sign-ins in progress (`passkey_login`, `passkey_register`) and setup codes (`enroll_code`), bound to the Hydra `login_challenge`; expire within 15 minutes |
+| `auth_password_resets` | SHA-256 of each reset token, its user and email, expiry, when used, the requesting address |
 
 ## Local development
 
@@ -196,4 +251,5 @@ HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
 | `AUTH_CLIENT_ID` / `AUTH_CLIENT_SECRET` | atoloans-auth / — | this service's own Hydra client (calls to dealer-hub); unset secret = dealer sign-in unavailable |
 | `AUTH_TOKEN_URL` / `AUTH_JWKS_URL` | — | only where the issuer URL isn't reachable (docker compose) |
 | `LOGIN_REMEMBER_SECONDS` | 43200 | how long Hydra remembers a sign-in |
+| `DEALER_PASSKEY_GRACE_DAYS` | 14 | how long a dealer may put off setting up a passkey |
 | `ENABLE_DOCS` | false | expose `/docs` |

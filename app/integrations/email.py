@@ -39,6 +39,35 @@ _DISABLED = {
 }
 
 
+_PASSKEY_CODE = {
+    "en": (
+        "Your Atoloans Dealer Hub passkey setup code",
+        "Your code to set up a passkey for Atoloans Dealer Hub is {code}.\n\nIt expires in 10 minutes. "
+        "If you didn't just sign in to Dealer Hub, change your password and tell your dealership's owner.",
+    ),
+    "es": (
+        "Tu código para configurar una llave de acceso en Atoloans Dealer Hub",
+        "Tu código para configurar una llave de acceso en Atoloans Dealer Hub es {code}.\n\nVence en 10 minutos. "
+        "Si no acabas de iniciar sesión en Dealer Hub, cambia tu contraseña y avisa al dueño de tu concesionario.",
+    ),
+}
+
+_RESET = {
+    "en": (
+        "Reset your Atoloans Dealer Hub password",
+        "Someone asked to reset the password for this email on Atoloans Dealer Hub.\n\n"
+        "Choose a new password here (the link works once, for 30 minutes):\n{link}\n\n"
+        "If it wasn't you, ignore this email: your password stays the same.",
+    ),
+    "es": (
+        "Restablece tu contraseña de Atoloans Dealer Hub",
+        "Alguien pidió restablecer la contraseña de este correo en Atoloans Dealer Hub.\n\n"
+        "Elige una contraseña nueva aquí (el enlace funciona una vez, durante 30 minutos):\n{link}\n\n"
+        "Si no fuiste tú, ignora este correo: tu contraseña no cambia.",
+    ),
+}
+
+
 def _send(to: str, subject: str, body: str, dev_note: str) -> None:
     settings = get_settings()
     if not settings.ses_from_email:
@@ -61,6 +90,16 @@ def _send(to: str, subject: str, body: str, dev_note: str) -> None:
 def send_login_code(to: str, code: str, language: str) -> None:
     subject, body = _LOGIN_CODE.get(language, _LOGIN_CODE["en"])
     _send(to, subject, body.format(code=code), f"sign-in code {code}")
+
+
+def send_passkey_code(to: str, code: str, language: str) -> None:
+    subject, body = _PASSKEY_CODE.get(language, _PASSKEY_CODE["en"])
+    _send(to, subject, body.format(code=code), f"passkey setup code {code}")
+
+
+def send_reset_link(to: str, link: str, language: str) -> None:
+    subject, body = _RESET.get(language, _RESET["en"])
+    _send(to, subject, body.format(link=link), f"password reset link {link}")
 
 
 def send_disabled_notice(to: str, language: str) -> None:

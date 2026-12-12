@@ -66,6 +66,7 @@ def test_service_clients_only_get_service_tokens():
     assert clients["bank-finder"]["scope"] == "banknetwork:read"
     assert clients["atoloans-auth"]["scope"] == "dealers:authenticate"
     assert "sessions:revoke" in clients["dealer-hub"]["scope"].split()
+    assert {"passkeys:read", "passkeys:reset"} <= set(clients["dealer-hub"]["scope"].split())
 
 
 def _keys_admin(existing):

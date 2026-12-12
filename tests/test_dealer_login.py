@@ -62,12 +62,23 @@ def test_dealer_app_gets_the_password_form(client, dealer_app, hub, fake_db):
     assert 'action="/login/email"' not in resp.text
 
 
-def test_right_password_accepts_the_dealer(client, dealer_app, hub, fake_db):
+def test_right_password_goes_on_to_the_passkey_step(client, dealer_app, hub, fake_db, fake_2fa):
     resp = _post(client)
-    assert resp.status_code == 303 and resp.headers["location"] == "http://hydra/after-login"
-    (_, accepted), = dealer_app.called("accept_login")
-    assert accepted == {"subject": "USR-000012", "remember_for": 43200, "amr": ["pwd"], "context": {"typ": "dealer"}}
+    # Not signed in yet: no passkey, so the setup choice (step 5b)
+    assert resp.status_code == 200 and 'action="/login/passkey/setup"' in resp.text
+    assert not dealer_app.called("accept_login")
+    (flow,) = fake_2fa.flows.values()
+    assert (flow["subject"], flow["purpose"], flow["login_challenge"]) == ("USR-000012", "passkey_register", "lc")
     assert hub["seen"] == [("sam@motors.example", "correct horse battery", "203.0.113.9")]  # browser IP for the throttle
+
+
+def test_right_password_with_a_passkey_asks_for_it(client, dealer_app, hub, fake_db, fake_2fa):
+    fake_2fa.passkeys["USR-000012"] = [{"id": 1, "credential_id": b"cred-1", "public_key": b"k", "sign_count": 0,
+                                        "transports": ["internal"]}]
+    resp = _post(client)
+    assert resp.status_code == 200 and 'action="/login/passkey/verify"' in resp.text
+    assert "Y3JlZC0x" in resp.text  # the allowed credential, base64url, in the options
+    assert not dealer_app.called("accept_login")
 
 
 def test_wrong_password(client, dealer_app, hub, fake_db):
@@ -105,10 +116,35 @@ def test_dealer_challenge_cant_be_used_on_the_customer_forms(client, dealer_app,
     assert resp.status_code == 400 and fake_db["issued"] == []
 
 
-def test_remembered_dealer_goes_straight_back(client, dealer_app, hub, fake_db):
+def test_remembered_dealer_with_a_passkey_goes_straight_back(client, dealer_app, hub, fake_db, fake_2fa):
+    # Adding a passkey ends every earlier session, so a remembered one signed in with it
+    fake_2fa.passkeys["USR-000012"] = [{"id": 1, "credential_id": b"c", "public_key": b"k", "sign_count": 0, "transports": None}]
     dealer_app.login.update(skip=True, subject="USR-000012")
     resp = client.get("/login", params={"login_challenge": "lc"})
     assert resp.headers["location"] == "http://hydra/after-login"
+    (_, accepted), = dealer_app.called("accept_login")
+    assert accepted["amr"] == ["pwd", "hwk"]
+
+
+def test_remembered_dealer_within_the_setup_period_goes_back_until_the_deadline(client, dealer_app, hub, fake_db, fake_2fa):
+    from datetime import datetime, timedelta, timezone
+
+    fake_2fa.deadlines["USR-000012"] = datetime.now(timezone.utc) + timedelta(hours=2)
+    dealer_app.login.update(skip=True, subject="USR-000012")
+    resp = client.get("/login", params={"login_challenge": "lc"})
+    assert resp.headers["location"] == "http://hydra/after-login"
+    (_, accepted), = dealer_app.called("accept_login")
+    assert accepted["amr"] == ["pwd"] and accepted["remember"] is True and 7100 < accepted["remember_for"] <= 7200
+
+
+def test_remembered_dealer_past_the_deadline_signs_in_again(client, dealer_app, hub, fake_db, fake_2fa):
+    from datetime import datetime, timedelta, timezone
+
+    fake_2fa.deadlines["USR-000012"] = datetime.now(timezone.utc) - timedelta(minutes=1)
+    dealer_app.login.update(skip=True, subject="USR-000012")
+    resp = client.get("/login", params={"login_challenge": "lc"})
+    assert resp.status_code == 200 and 'action="/login/dealer"' in resp.text
+    assert not dealer_app.called("accept_login")
 
 
 def test_remembered_but_deactivated_dealer_is_refused(client, dealer_app, hub, fake_db):

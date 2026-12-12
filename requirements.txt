@@ -14,6 +14,8 @@ httpx==0.28.1
 # Login pages (server-rendered forms)
 jinja2==3.1.6
 python-multipart==0.0.34
+# Dealer passkeys (WebAuthn): Duo Labs' py_webauthn
+webauthn==3.0.1
 # SES sign-in code email
 boto3==1.43.93
 # transitive (boto3/httpx) — pinned past PYSEC-2026-4175..4177
