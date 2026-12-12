@@ -193,7 +193,7 @@ def test_posts_from_anywhere_else_are_blocked(fake_hydra, fake_db, headers):
 def test_pages_are_not_cached_framed_or_referred(client, fake_hydra, fake_db):
     headers = client.get("/login", params={"login_challenge": "lc"}).headers
     assert headers["cache-control"] == "no-store"
-    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["referrer-policy"] == "same-origin"  # no-referrer makes Chrome post "Origin: null"
     assert headers["x-frame-options"] == "DENY"
     csp = headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp and "default-src 'self'" in csp

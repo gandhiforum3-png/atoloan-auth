@@ -202,7 +202,7 @@ no token exchange (RFC 8693), so the dealer's token itself is the proof. See `cl
 | `POST /internal/staff/{staff_id}/reset` | dealer-hub (scope `staff:manage`): `{actor}` → 204: removes their passkeys, ends their sessions, emails a new invite; 409 for yourself |
 | `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
 
-Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),
+Every page: `Cache-Control: no-store`, `Referrer-Policy: same-origin` (challenges are in URLs; not `no-referrer`, which makes Chrome post `Origin: null`),
 a strict CSP, no framing. Form posts are refused unless `Origin` is this service's own.
 
 ## Database
