@@ -177,7 +177,7 @@ def test_staff_consent_claims(client, staff_app, fake_db, fake_staff):
     assert resp.status_code == 303
     (_, accepted), = staff_app.called("accept_consent")
     assert accepted["audience"] == ["atoloans-admin-api"]
-    assert accepted["session"]["access_token"] == {"typ": "staff", "email": "ana@atoloans.example", "roles": ["staff"]}
+    assert accepted["session"]["access_token"] == {"typ": "staff", "email": "ana@atoloans.example", "name": "Ana Ruiz", "roles": ["staff"]}
     assert accepted["session"]["id_token"] == {"typ": "staff", "email": "ana@atoloans.example", "name": "Ana Ruiz"}
 
 

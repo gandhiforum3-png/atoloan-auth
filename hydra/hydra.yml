@@ -37,7 +37,7 @@ oauth2:
     enforced: true              # every client, confidential ones included
   # The claims atoloans-auth sets at consent, at the top level of the access
   # token (not under "ext"), and only there.
-  allowed_top_level_claims: [typ, email, dealer_id, dealer_role, roles]
+  allowed_top_level_claims: [typ, email, name, dealer_id, dealer_role, roles]
   mirror_top_level_claims: false
   expose_internal_errors: false
   grant:

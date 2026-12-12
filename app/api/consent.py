@@ -77,7 +77,8 @@ async def _session_for(consent: dict) -> dict | None:
         if member is None:
             return None
         return {
-            "access_token": {"typ": "staff", "email": member["email"], "roles": ["staff"]},
+            # name: the admin site shows it (dealer-hub's /admin/me reads it from this token)
+            "access_token": {"typ": "staff", "email": member["email"], "name": member["name"], "roles": ["staff"]},
             "id_token": {"typ": "staff", "email": member["email"], "name": member["name"]},
         }
     return None
