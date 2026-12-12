@@ -64,23 +64,30 @@ Password reset: *Forgot your password?* on the dealer form leads to `/reset`.
 
 ## Atoloan staff (auth plan step 5c)
 
-Staff sign in to the staff admin site with **a passkey alone**: no password, no email typed.
+Staff sign in to the staff admin site with **their email and password, then a passkey of
+theirs**. Neither alone is enough: on a shared computer, a coworker's saved passkey is no
+way in without the coworker's password.
 Their Hydra client is `staff-web` (`STAFF_CLIENTS`); their tokens are for the admin API only
 (audience `atoloans-admin-api`, `typ` `staff`, `roles` `["staff"]`, `sub` `STF-…`). Dealer
 tokens never carry an admin role any more.
 
-- **Sign-in:** *Sign in with a passkey*. The browser offers every passkey it has for this
-  site (discoverable credentials; user verification required: PIN, fingerprint or face).
-  The passkey's user handle names the staff member and must match the stored passkey's
-  owner, who must be active. Accepted with `amr` `["hwk"]`. A browser Hydra remembers goes
-  straight back if the staff member is still active.
+- **Sign-in:** email and password (bcrypt in `auth_staff.password_hash`; at least 12
+  characters, at most 72 bytes). Wrong passwords are throttled like dealers': 5 per email and
+  address, 50 per email, in 15 minutes (`auth_staff_login_failures`, so every replica counts
+  them). A deactivated staff member gets the same answer as a wrong password. Then *Use my
+  passkey*, offering only that staff member's passkeys (user verification required: PIN,
+  fingerprint or face); the passkey must belong to the staff member whose password was
+  right. Accepted with `amr` `["pwd", "hwk"]`. A browser Hydra remembers goes straight back
+  if the staff member is still active.
 - **Invites:** a staff member is created by another staff member on the admin site (through
   dealer-hub's admin API) or by `scripts/create_staff.py`. They get a single-use link,
-  `/staff/invite/{token}` (`STAFF_INVITE_HOURS`, 72; SHA-256 stored only). It creates their
-  passkey (discoverable, user verification required) and points them to `ADMIN_SITE_URL`.
-- **Lost passkey:** another staff member resets it: their passkeys are removed, their
-  sessions end and a new invite is emailed. Nobody can reset or deactivate themselves, and
-  the last active staff member can't be deactivated.
+  `/staff/invite/{token}` (`STAFF_INVITE_HOURS`, 72; SHA-256 stored only). On it they choose
+  their password and create their passkey (discoverable, user verification required) in one
+  step, then go to `ADMIN_SITE_URL`.
+- **Forgotten password or lost passkey:** another staff member resets their sign-in: the
+  password is cleared, their passkeys are removed, their sessions end and a new invite is
+  emailed, which sets both again. There's no self-service reset for staff. Nobody can reset
+  or deactivate themselves, and the last active staff member can't be deactivated.
 - **Bootstrap and today's admins:** the dealer users with `is_admin` become staff. Export
   them with dealer-hub's legacy-admin script (CSV `email,name`), then:
 
@@ -194,12 +201,13 @@ no token exchange (RFC 8693), so the dealer's token itself is the proof. See `cl
 | `POST /internal/users/{user_id}/revoke-sessions` | dealer-hub's service token only (scope `sessions:revoke`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer user after a password change or reset, a role change, or a deactivation (of the user or their dealership). Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
 | `POST /internal/passkeys/status` | dealer-hub (scope `passkeys:read`): `{"user_ids": [...]}` (at most 200 `USR-…`) → `{id: {passkeys, enroll_deadline}}` for its user list |
 | `DELETE /internal/users/{user_id}/passkeys` | dealer-hub (scope `passkeys:reset`): remove the user's passkeys, start a fresh setup period, end their sessions |
-| `POST /login/staff/verify` | Staff: check the passkey (discoverable, user verified), accept the login |
-| `GET`/`POST /staff/invite/{token}` | A new staff member creates their passkey (single use, 72 h) |
+| `POST /login/staff` | Staff: check the email and password (throttled), then the passkey step |
+| `POST /login/staff/verify` | Staff: check the passkey is theirs (user verified), accept the login |
+| `GET`/`POST /staff/invite/{token}` | A new staff member chooses a password and creates their passkey (single use, 72 h) |
 | `GET /internal/staff` | dealer-hub (scope `staff:read`): `[{staff_id, email, name, active, created_at, last_login_at, passkeys}]` |
 | `POST /internal/staff` | dealer-hub (scope `staff:manage`): `{email, name, actor}` → 201, the invite is emailed; 409 for a taken email; 502 if the email fails (the staff member stays: reset to resend) |
 | `PATCH /internal/staff/{staff_id}` | dealer-hub (scope `staff:manage`): `{active, actor}`; 409 for deactivating yourself or the last active staff member; deactivating ends their sessions |
-| `POST /internal/staff/{staff_id}/reset` | dealer-hub (scope `staff:manage`): `{actor}` → 204: removes their passkeys, ends their sessions, emails a new invite; 409 for yourself |
+| `POST /internal/staff/{staff_id}/reset` | dealer-hub (scope `staff:manage`): `{actor}` → 204: clears their password, removes their passkeys, ends their sessions, emails a new invite; 409 for yourself |
 | `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
 
 Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),
@@ -294,7 +302,7 @@ HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
 | `AUTH_TOKEN_URL` / `AUTH_JWKS_URL` | — | only where the issuer URL isn't reachable (docker compose) |
 | `LOGIN_REMEMBER_SECONDS` | 43200 | how long Hydra remembers a sign-in |
 | `DEALER_PASSKEY_GRACE_DAYS` | 14 | how long a dealer may put off setting up a passkey |
-| `STAFF_CLIENTS` | staff-web | Hydra clients whose users are Atoloan staff (a passkey alone) |
+| `STAFF_CLIENTS` | staff-web | Hydra clients whose users are Atoloan staff (password, then passkey) |
 | `ADMIN_SITE_URL` | http://localhost:5176 | where a staff invite sends the new staff member |
 | `STAFF_INVITE_HOURS` | 72 | how long a staff invite link works |
 | `ENABLE_DOCS` | false | expose `/docs` |

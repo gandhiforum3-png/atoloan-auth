@@ -1,28 +1,35 @@
 """
-Atoloan staff sign-in (auth plan step 5c): a passkey alone, no password, no email.
+Atoloan staff sign-in (auth plan step 5c): email and password, then a passkey of theirs.
 
-GET  /login (a staff app's challenge)  "Sign in with a passkey": the browser offers every
-                                       passkey it has for this site (discoverable credentials,
-                                       user verification required)
-POST /login/staff/verify               check the answer: the passkey's user handle names the
-                                       staff member and must match the stored passkey's owner,
-                                       who must be active; then accept the login (amr ["hwk"])
-GET  /staff/invite/{token}             a new staff member's single-use link (72 h): "Create
-                                       your passkey" (discoverable, user verification required)
-POST /staff/invite/{token}             store the passkey, use up the invite, point to the admin site
+GET  /login (a staff app's challenge)  email + password
+POST /login/staff                      check the password (bcrypt, throttled like dealers');
+                                       then "Confirm with your passkey", offering only that
+                                       staff member's passkeys (user verification required)
+POST /login/staff/verify               check the answer: the passkey must belong to the staff
+                                       member whose password was right, who must still be
+                                       active; then accept the login (amr ["pwd", "hwk"])
+GET  /staff/invite/{token}             a new staff member's single-use link (72 h): choose a
+                                       password and create a passkey (discoverable, user
+                                       verification required), in one step
+POST /staff/invite/{token}             store both, use up the invite, point to the admin site
 
-Every WebAuthn challenge lives server-side (auth_challenges), bound to the Hydra login or
-to the invite, and is answered at most once.
+A password alone isn't enough, and neither is a passkey alone: on a shared computer,
+a coworker's saved passkey is no way in without their password. Every WebAuthn
+challenge lives server-side (auth_challenges), bound to the Hydra login or to the
+invite, and is answered at most once.
 """
 import logging
+
+import asyncio
 
 from fastapi import APIRouter, Form, Query, Request
 from sqlalchemy.exc import IntegrityError
 
-from app.api.login import _MAX_CHALLENGE, _accept, _login_request, _Stop
+from app.api.login import _EMAIL, _MAX_CHALLENGE, _accept, _login_request, _Stop
 from app.api.pages import message_page, render
 from app.copy import pick_language
-from app.core import webauthn_ceremony
+from app.core import passwords, webauthn_ceremony
+from app.core.captcha import client_ip
 from app.core.config import get_settings
 from app.db import get_engine
 from app.services import second_factor
@@ -37,15 +44,57 @@ _CREDENTIAL_MAX = 16_384
 _TOKEN_MAX = 128
 
 
-async def staff_login_page(request: Request, lang: str, login_challenge: str, error: str | None = None,
-                           status_code: int = 200):
-    """The staff sign-in page with a fresh WebAuthn challenge for this Hydra login."""
-    challenge = webauthn_ceremony.new_challenge()
+def staff_login_page(request: Request, lang: str, login_challenge: str, email: str | None = None,
+                     error: str | None = None, status_code: int = 200):
+    """The staff sign-in form: email and password."""
+    return render(request, "staff_login.html", lang, status_code=status_code, challenge=login_challenge,
+                  email=email, error=error)
+
+
+@router.post("/login/staff")
+async def staff_password(
+    request: Request,
+    login_challenge: str = Form(..., max_length=_MAX_CHALLENGE),
+    email: str = Form("", max_length=320),
+    password: str = Form("", max_length=200),
+    lang: str = Form("en", max_length=8),
+):
+    lang = pick_language(lang)
+    try:
+        await _login_request(request, login_challenge, lang, want="staff")
+    except _Stop as stop:
+        return stop.response
+    email = email.strip().lower()
+
+    def again(error: str, status_code: int):
+        return staff_login_page(request, lang, login_challenge, email=email, error=error, status_code=status_code)
+
+    if not _EMAIL.match(email):
+        return again("wrong_password", 401)
+    ip = client_ip(request) or ""
+    # The failure count must commit, so the outcome is acted on after the transaction
     async with get_engine().begin() as conn:
-        flow = await staff_service.start_login(conn, login_challenge, challenge)
-    options = webauthn_ceremony.authentication_options(challenge=challenge, passkeys=[], strict=True)
-    return render(request, "staff_login.html", lang, status_code=status_code, challenge=login_challenge, flow=flow,
-                  options=options, error=error)
+        if await staff_service.login_throttled(conn, email, ip):
+            return again("dealer_throttled", 429)
+        record = await staff_service.sign_in_record(conn, email)
+        ok = await asyncio.to_thread(passwords.check, password, record["password_hash"] if record else None)
+        # A deactivated staff member gets the same answer as a wrong password
+        if not ok or not record["active"]:
+            await staff_service.record_failed_login(conn, email, ip)
+            staff_id = None
+        else:
+            await staff_service.clear_failed_logins(conn, email, ip)
+            staff_id = record["staff_id"]
+            passkeys = await second_factor.passkeys_of(conn, staff_id)
+            if passkeys:
+                challenge = webauthn_ceremony.new_challenge()
+                flow = await staff_service.start_login(conn, staff_id, login_challenge, challenge)
+    if staff_id is None:
+        return again("wrong_password", 401)
+    if not passkeys:  # only after a reset, whose invite sets both again
+        return again("staff_no_passkey", 403)
+    options = webauthn_ceremony.authentication_options(challenge=challenge, passkeys=passkeys, strict=True)
+    return render(request, "staff_passkey.html", lang, challenge=login_challenge, flow=flow, options=options)
 
 
 @router.post("/login/staff/verify")
@@ -64,18 +113,17 @@ async def verify_staff_passkey(
     subject = None
     async with get_engine().begin() as conn:
         state = await staff_service.take_flow(conn, flow, "staff_login", login_challenge)
-        if state is None or state["challenge"] is None:
+        if state is None or state["challenge"] is None or not state["subject"]:
             failure = "start_over"
         else:
             failure = None
             try:
                 credential_id = webauthn_ceremony.credential_id_of(credential)
-                handle = webauthn_ceremony.user_handle_of(credential)
                 passkey = await staff_service.passkey_by_credential(conn, credential_id)
-                # The browser's user handle and our record must agree on whose passkey this is
-                if passkey is None or handle is None or handle.decode(errors="replace") != passkey["subject"]:
-                    raise webauthn_ceremony.CeremonyFailed("not a known staff passkey")
-                staff = await staff_service.active_staff(conn, passkey["subject"])
+                # Theirs: the staff member whose password was right, not anyone's saved on this computer
+                if passkey is None or passkey["subject"] != state["subject"]:
+                    raise webauthn_ceremony.CeremonyFailed("not this staff member's passkey")
+                staff = await staff_service.active_staff(conn, state["subject"])
                 if staff is None:
                     raise webauthn_ceremony.CeremonyFailed("not an active staff member")
                 new_count = webauthn_ceremony.verify_authentication(
@@ -88,8 +136,8 @@ async def verify_staff_passkey(
                 logger.info("staff passkey sign-in failed: %s", exc)
                 failure = "staff_passkey_failed"
     if subject is None:
-        # A fresh challenge for the next try (the used one is gone)
-        return await staff_login_page(request, lang, login_challenge, error=failure, status_code=400)
+        # Back to the password: the passkey step is answered once
+        return staff_login_page(request, lang, login_challenge, error=failure, status_code=400)
     logger.info("staff member %s signed in", subject)
     return await _accept(request, login_challenge, lang, "staff", subject)
 
@@ -134,12 +182,17 @@ async def create_staff_passkey(
     token: str,
     flow: str = Form(..., max_length=_FLOW_ID),
     credential: str = Form("", max_length=_CREDENTIAL_MAX),
+    password: str = Form("", max_length=200),
+    confirm: str = Form("", max_length=200),
     lang: str = Form("en", max_length=8),
 ):
     lang = pick_language(lang)
     if not _token_ok(token):
         return message_page(request, lang, "invite_expired", 410)
-    error = None
+    error = "password_mismatch" if password != confirm else passwords.problem(password)
+    if error:
+        return await _fresh_invite_page(request, lang, token, error=error, status_code=400)
+    password_hash = await asyncio.to_thread(passwords.hash_password, password)
     try:
         async with get_engine().begin() as conn:
             # Locked for the whole registration: the same invite can't be used twice at once
@@ -159,10 +212,11 @@ async def create_staff_passkey(
                     await second_factor.add_passkey(
                         conn, invite["staff_id"], credential_id=new.credential_id, public_key=new.public_key,
                         sign_count=new.sign_count, transports=new.transports, aaguid=new.aaguid, name=None)
+                    await staff_service.set_password(conn, invite["staff_id"], password_hash)
                     await staff_service.use_invite(conn, token)
     except IntegrityError:  # this credential is already registered (to anyone)
         error = "passkey_exists"
     if error:
         return await _fresh_invite_page(request, lang, token, error=error, status_code=400)
-    logger.info("staff member %s created a passkey", invite["staff_id"])
+    logger.info("staff member %s set a password and created a passkey", invite["staff_id"])
     return render(request, "staff_done.html", lang, admin_site_url=get_settings().admin_site_url)

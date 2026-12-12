@@ -20,6 +20,7 @@ from tests.tokens import service_token, verifier
 
 POST = {"Origin": ORIGIN}
 ANA = "STF-000001"
+PASSWORD = "correct horse battery"
 
 
 @pytest.fixture
@@ -71,9 +72,10 @@ def _authenticator():
 
 
 def _enrolled(fake_staff, fake_2fa, staff_id=ANA, **member):
-    """A staff member with a passkey made through the real registration check."""
+    """A staff member with a password and a passkey made through the real registration check."""
     from app.core import webauthn_ceremony
 
+    member.setdefault("password", PASSWORD)
     fake_staff.add(staff_id, **member)
     authenticator = _authenticator()
     options = webauthn_ceremony.registration_options(challenge=b"c" * 32, subject=staff_id, email="a@b.example",
@@ -87,8 +89,14 @@ def _enrolled(fake_staff, fake_2fa, staff_id=ANA, **member):
 
 def _sign_in_page(client):
     resp = client.get("/login", params={"login_challenge": "lc"})
-    assert resp.status_code == 200 and 'action="/login/staff/verify"' in resp.text
+    assert resp.status_code == 200 and 'action="/login/staff"' in resp.text
     return resp
+
+
+def _password(client, email="ana@atoloans.example", password=PASSWORD, ip=None):
+    headers = {**POST, **({"X-Real-IP": ip} if ip else {})}
+    return client.post("/login/staff", data={"login_challenge": "lc", "email": email, "password": password, "lang": "en"},
+                       headers=headers)
 
 
 def _verify(client, page, credential):
@@ -98,51 +106,91 @@ def _verify(client, page, credential):
 
 # --- Sign-in ---
 
-def test_the_sign_in_page_asks_for_any_passkey_with_user_verification(client, staff_app, fake_db, fake_staff):
+def test_the_sign_in_page_asks_for_email_and_password(client, staff_app, fake_db, fake_staff):
     page = _sign_in_page(client)
-    options = json.loads(_options(page))
-    assert options.get("allowCredentials", []) == [] and options["userVerification"] == "required"
-    assert 'type="password"' not in page.text and 'name="email"' not in page.text
+    assert 'type="password"' in page.text and 'name="email"' in page.text and "data-options" not in page.text
 
 
-def test_staff_sign_in_with_real_webauthn(client, staff_app, fake_db, fake_2fa, fake_staff):
+def test_staff_sign_in_password_then_passkey(client, staff_app, fake_db, fake_2fa, fake_staff):
     authenticator = _enrolled(fake_staff, fake_2fa)
-    page = _sign_in_page(client)
-    resp = _verify(client, page, authenticator.get(_options(page)))
+    _sign_in_page(client)
+    step = _password(client, email=" Ana@Atoloans.example ")
+    assert step.status_code == 200 and 'action="/login/staff/verify"' in step.text
+    # Only her passkeys are offered, and user verification is required
+    options = json.loads(_options(step))
+    assert [c["id"] for c in options["allowCredentials"]] and options["userVerification"] == "required"
+    assert not staff_app.called("accept_login")  # not yet: the password alone isn't enough
+
+    resp = _verify(client, step, authenticator.get(_options(step)))
     assert resp.status_code == 303 and resp.headers["location"] == "http://hydra/after-login"
     accepted = _accepted(staff_app)
-    assert (accepted["subject"], accepted["amr"], accepted["context"]) == (ANA, ["hwk"], {"typ": "staff"})
+    assert (accepted["subject"], accepted["amr"], accepted["context"]) == (ANA, ["pwd", "hwk"], {"typ": "staff"})
     assert fake_staff.logins == [ANA] and fake_2fa.uses  # sign count recorded
 
     # The challenge was used up: the same answer again starts over
     staff_app.calls.clear()
-    assert _verify(client, page, authenticator.get(_options(page))).status_code == 400
+    assert _verify(client, step, authenticator.get(_options(step))).status_code == 400
     assert not staff_app.called("accept_login")
 
 
-@pytest.mark.parametrize("case", ["unknown", "inactive", "other_handle", "no_handle", "no_uv", "wrong_origin", "dealer_passkey"])
-def test_staff_sign_in_refused(client, staff_app, fake_db, fake_2fa, fake_staff, case):
-    authenticator = _enrolled(fake_staff, fake_2fa, active=(case != "inactive"))
+@pytest.mark.parametrize("case", ["wrong", "unknown", "inactive", "no_password", "empty", "too_long"])
+def test_staff_password_refused(client, staff_app, fake_db, fake_2fa, fake_staff, case):
+    _enrolled(fake_staff, fake_2fa, active=(case != "inactive"))
+    if case == "no_password":  # invited but not set up yet, or reset
+        fake_staff.passwords.clear()
+    email = "nobody@atoloans.example" if case == "unknown" else "ana@atoloans.example"
+    password = {"wrong": "not the password", "empty": "", "too_long": "x" * 73}.get(case, PASSWORD)
+    resp = _password(client, email=email, password=password)
+    assert resp.status_code == 401 and "don&#39;t match an active account" in resp.text
+    assert 'action="/login/staff/verify"' not in resp.text and not fake_staff.flows
+    assert not staff_app.called("accept_login")
+
+
+def test_staff_password_throttled_per_address(client, staff_app, fake_db, fake_2fa, fake_staff):
+    _enrolled(fake_staff, fake_2fa)
+    for _ in range(5):
+        assert _password(client, password="not the password", ip="198.51.100.7").status_code == 401
+    # Even the right password now waits, from that address
+    assert _password(client, ip="198.51.100.7").status_code == 429
+    # Not from hers
+    assert _password(client, ip="192.0.2.1").status_code == 200
+
+
+def test_a_right_password_clears_that_addresses_failures(client, staff_app, fake_db, fake_2fa, fake_staff):
+    _enrolled(fake_staff, fake_2fa)
+    for _ in range(4):
+        _password(client, password="not the password", ip="192.0.2.1")
+    assert _password(client, ip="192.0.2.1").status_code == 200
+    assert fake_staff.failures == []
+
+
+def test_password_without_passkey_after_a_reset(client, staff_app, fake_db, fake_2fa, fake_staff):
+    fake_staff.add(ANA, password=PASSWORD)
+    resp = _password(client)
+    assert resp.status_code == 403 and "Your sign-in was reset" in resp.text and not staff_app.called("accept_login")
+
+
+@pytest.mark.parametrize("case", ["coworker", "dealer_passkey", "unknown", "no_uv", "wrong_origin", "deactivated"])
+def test_staff_passkey_refused(client, staff_app, fake_db, fake_2fa, fake_staff, case):
+    authenticator = _enrolled(fake_staff, fake_2fa)
+    step = _password(client)
+    options = _options(step)
+    if case == "coworker":  # Ben's passkey, saved on the same computer, after Ana's password
+        authenticator = _enrolled(fake_staff, fake_2fa, staff_id="STF-000002", email="ben@atoloans.example")
+    if case == "dealer_passkey":
+        fake_2fa.passkeys["USR-000012"] = fake_2fa.passkeys.pop(ANA)
     if case == "unknown":
         authenticator = _authenticator()
-        authenticator.user_handle = ANA.encode()
-    if case == "dealer_passkey":  # a dealer's passkey (USR- subject) is not a staff sign-in
-        fake_2fa.passkeys["USR-000012"] = fake_2fa.passkeys.pop(ANA)
-        authenticator.user_handle = b"USR-000012"
-    page = _sign_in_page(client)
-    options = _options(page)
+    if case == "deactivated":  # between the password and the passkey
+        fake_staff.members[ANA]["active"] = False
     answer = {
-        "other_handle": lambda: authenticator.get(options, user_handle=b"STF-000002"),
-        "no_handle": lambda: json.dumps({**json.loads(authenticator.get(options)),
-                                         "response": {k: v for k, v in json.loads(authenticator.get(options))["response"].items() if k != "userHandle"}}),
         "no_uv": lambda: authenticator.get(options, uv=False),
         "wrong_origin": lambda: authenticator.get(options, origin="https://evil.example"),
     }.get(case, lambda: authenticator.get(options))()
-    resp = _verify(client, page, answer)
-    assert resp.status_code == 400
-    assert "isn&#39;t for an active Atoloans staff account" in resp.text or "That passkey" in resp.text
+    resp = _verify(client, step, answer)
+    assert resp.status_code == 400 and "Sign in again" in resp.text
+    assert 'action="/login/staff"' in resp.text  # back to the password
     assert not staff_app.called("accept_login") and fake_staff.logins == []
-    assert 'name="flow"' in resp.text and _flow(resp) != _flow(page)  # a fresh challenge to try again
 
 
 def test_staff_challenge_cant_be_used_on_the_dealer_form(client, staff_app, fake_db, fake_staff):
@@ -151,9 +199,11 @@ def test_staff_challenge_cant_be_used_on_the_dealer_form(client, staff_app, fake
     assert resp.status_code == 400
 
 
-def test_dealer_challenge_cant_be_used_on_the_staff_route(client, fake_hydra, fake_db, fake_staff):
+@pytest.mark.parametrize("path", ["/login/staff", "/login/staff/verify"])
+def test_dealer_challenge_cant_be_used_on_the_staff_routes(client, fake_hydra, fake_db, fake_staff, path):
     fake_hydra.login["client"] = {"client_id": "dealer-web"}
-    resp = client.post("/login/staff/verify", data={"login_challenge": "lc", "flow": "x", "lang": "en"}, headers=POST)
+    resp = client.post(path, data={"login_challenge": "lc", "flow": "x", "email": "ana@atoloans.example",
+                                   "password": PASSWORD, "lang": "en"}, headers=POST)
     assert resp.status_code == 400 and not fake_hydra.called("accept_login")
 
 
@@ -164,7 +214,7 @@ def test_remembered_staff_browser(client, staff_app, fake_db, fake_staff, active
     resp = client.get("/login", params={"login_challenge": "lc"})
     if active:
         assert resp.headers["location"] == "http://hydra/after-login"
-        assert _accepted(staff_app)["amr"] == ["hwk"]
+        assert _accepted(staff_app)["amr"] == ["pwd", "hwk"]
     else:
         assert resp.headers["location"] == "http://app/cb?error=access_denied"
 
@@ -198,7 +248,14 @@ def _invite(fake_staff, **member):
     return token
 
 
-def test_invite_creates_a_discoverable_verified_passkey(client, fake_db, fake_2fa, fake_staff, monkeypatch):
+def _register(client, token, page, authenticator=None, password=PASSWORD, confirm=None, **create):
+    authenticator = authenticator or _authenticator()
+    return client.post(f"/staff/invite/{token}", data={
+        "flow": _flow(page), "lang": "en", "password": password, "confirm": password if confirm is None else confirm,
+        "credential": authenticator.create(_options(page), **create)}, headers=POST)
+
+
+def test_invite_sets_a_password_and_a_verified_passkey(client, fake_db, fake_2fa, fake_staff, monkeypatch):
     from app.core.config import get_settings
 
     monkeypatch.setattr(get_settings(), "admin_site_url", "https://admin.atoloans.example")
@@ -210,10 +267,13 @@ def test_invite_creates_a_discoverable_verified_passkey(client, fake_db, fake_2f
     assert options["authenticatorSelection"]["userVerification"] == "required"
     assert options["user"]["name"] == "ana@atoloans.example"
 
+    assert 'name="password"' in page.text and 'name="confirm"' in page.text
     authenticator = _authenticator()
-    resp = client.post(f"/staff/invite/{token}", data={"flow": _flow(page), "lang": "en",
-                                                       "credential": authenticator.create(_options(page))}, headers=POST)
+    resp = _register(client, token, page, authenticator)
     assert resp.status_code == 200 and 'href="https://admin.atoloans.example"' in resp.text
+    from app.core import passwords
+
+    assert passwords.check(PASSWORD, fake_staff.passwords[ANA])
     (stored,) = fake_2fa.passkeys[ANA]
     assert stored["credential_id"] == authenticator.credential_id
     assert authenticator.user_handle == ANA.encode()  # what sign-in will match on
@@ -226,10 +286,22 @@ def test_invite_creates_a_discoverable_verified_passkey(client, fake_db, fake_2f
 def test_invite_registration_needs_user_verification(client, fake_db, fake_2fa, fake_staff):
     token = _invite(fake_staff)
     page = client.get(f"/staff/invite/{token}")
-    resp = client.post(f"/staff/invite/{token}", data={"flow": _flow(page), "lang": "en",
-                                                       "credential": _authenticator().create(_options(page), uv=False)},
-                       headers=POST)
+    resp = _register(client, token, page, uv=False)
     assert resp.status_code == 400 and ANA not in fake_2fa.passkeys and not fake_staff.invites[token]["used"]
+    assert ANA not in fake_staff.passwords
+
+
+@pytest.mark.parametrize("password,confirm,message", [
+    ("short pass", None, "too short"),
+    ("x" * 73, None, "too long"),
+    (PASSWORD, PASSWORD + "!", "don&#39;t match"),
+])
+def test_invite_password_rules(client, fake_db, fake_2fa, fake_staff, password, confirm, message):
+    token = _invite(fake_staff)
+    page = client.get(f"/staff/invite/{token}")
+    resp = _register(client, token, page, password=password, confirm=confirm)
+    assert resp.status_code == 400 and message in resp.text and 'name="flow"' in resp.text
+    assert ANA not in fake_2fa.passkeys and ANA not in fake_staff.passwords and not fake_staff.invites[token]["used"]
 
 
 @pytest.mark.parametrize("state", ["used", "expired", "inactive", "unknown", "bad"])
@@ -251,9 +323,9 @@ def test_an_invite_flow_is_bound_to_its_invite(client, fake_db, fake_2fa, fake_s
     fake_staff.add("STF-000002")
     other = "inv1" + "y" * 40
     fake_staff.invites[other] = {"staff_id": "STF-000002", "used": False, "expired": False}
-    resp = client.post(f"/staff/invite/{other}", data={"flow": _flow(page), "lang": "en",
-                                                       "credential": _authenticator().create(_options(page))}, headers=POST)
+    resp = _register(client, other, page)
     assert resp.status_code == 400 and not fake_2fa.passkeys.get("STF-000002") and not fake_2fa.passkeys.get(ANA)
+    assert not fake_staff.passwords
 
 
 # --- The staff routes for dealer-hub ---
@@ -354,12 +426,13 @@ def test_cant_deactivate_yourself_or_the_last_active(client, svc, fake_db, fake_
                         headers=_auth("staff:manage")).status_code == 404
 
 
-def test_reset_removes_passkeys_ends_sessions_and_reinvites(client, svc, fake_db, fake_2fa, fake_staff, revoked, invites_sent):
+def test_reset_clears_password_and_passkeys_ends_sessions_and_reinvites(client, svc, fake_db, fake_2fa, fake_staff, revoked,
+                                                                         invites_sent):
     fake_staff.add("STF-000002", email="ben@atoloans.example")
     _enrolled(fake_staff, fake_2fa)
     resp = client.post(f"/internal/staff/{ANA}/reset", json={"actor": "STF-000002"}, headers=_auth("staff:manage"))
     assert resp.status_code == 204
-    assert ANA not in fake_2fa.passkeys and revoked == [ANA]
+    assert ANA not in fake_2fa.passkeys and ANA not in fake_staff.passwords and revoked == [ANA]
     ((to, link, _),) = invites_sent
     assert to == "ana@atoloans.example" and fake_staff.invites[link.rsplit("/", 1)[1]]["staff_id"] == ANA
 
@@ -367,7 +440,7 @@ def test_reset_removes_passkeys_ends_sessions_and_reinvites(client, svc, fake_db
 def test_cant_reset_yourself(client, svc, fake_db, fake_2fa, fake_staff, revoked, invites_sent):
     _enrolled(fake_staff, fake_2fa)
     resp = client.post(f"/internal/staff/{ANA}/reset", json={"actor": ANA}, headers=_auth("staff:manage"))
-    assert resp.status_code == 409 and fake_2fa.passkeys[ANA] and revoked == [] and invites_sent == []
+    assert resp.status_code == 409 and fake_2fa.passkeys[ANA] and fake_staff.passwords[ANA] and revoked == [] and invites_sent == []
     assert client.post("/internal/staff/STF-000009/reset", json={"actor": ANA},
                        headers=_auth("staff:manage")).status_code == 404
 

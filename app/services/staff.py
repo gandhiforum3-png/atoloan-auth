@@ -2,18 +2,19 @@
 Atoloan staff accounts (auth plan step 5c): who may sign in to the staff admin site.
 
 Tables (schema owned by atoloan-backend's migrations):
-  auth_staff           staff_id (STF-######), email, name, active
-  auth_staff_invites   single-use links (72 h) to create the staff member's passkey;
-                       only the token's SHA-256 is stored
+  auth_staff           staff_id (STF-######), email, name, active, password_hash (bcrypt;
+                       NULL until their invite is used, and again after a reset)
+  auth_staff_invites   single-use links (72 h) to choose the staff member's password and
+                       create their passkey; only the token's SHA-256 is stored
+  auth_staff_login_failures  wrong passwords, for the sign-in throttle (shared by replicas)
   auth_passkeys        staff passkeys too, with subject = staff_id
-  auth_challenges      'staff_login': a sign-in in progress, bound to Hydra's login
-                       challenge; the subject is unknown until the passkey answers, so
-                       it holds '' there. 'staff_register': an invite's registration,
-                       bound to the invite ("invite:<token hash>").
+  auth_challenges      'staff_login': the passkey step of a sign-in, bound to Hydra's
+                       login challenge, its subject the staff member whose password was
+                       right. 'staff_register': an invite's registration, bound to the
+                       invite ("invite:<token hash>").
 
-Staff sign in with a passkey alone: no password, no email typed. The browser offers
-every passkey it holds for this site (discoverable credentials); the passkey's user
-handle says whose it is, and it must match the passkey row's subject.
+Staff sign in with their email and password, then a passkey of theirs: the passkey
+alone isn't enough, so on a shared computer a coworker's saved passkey is no way in.
 """
 import hashlib
 import secrets
@@ -27,6 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.config import get_settings
 
 CHALLENGE_TTL = timedelta(minutes=5)
+# Wrong passwords (as dealer-hub counts dealers'): per email and address, so a stranger
+# can't lock a staff member out from the staff member's own address; per email, a
+# ceiling on guessing from many addresses.
+FAILURE_WINDOW = timedelta(minutes=15)
+MAX_FAILURES = 5
+MAX_FAILURES_PER_EMAIL = 50
 _COLUMNS = "staff_id, email, name, active, created_at, last_login_at"
 
 
@@ -105,6 +112,37 @@ async def record_login(conn: AsyncConnection, staff_id: str) -> None:
     await conn.execute(text("UPDATE auth_staff SET last_login_at = now() WHERE staff_id = :i"), {"i": staff_id})
 
 
+async def sign_in_record(conn: AsyncConnection, email: str) -> dict | None:
+    """{staff_id, active, password_hash} for this email (any case), None if unknown."""
+    row = (await conn.execute(text("""
+        SELECT staff_id, active, password_hash FROM auth_staff WHERE lower(email) = :e
+    """), {"e": email.strip().lower()})).mappings().first()
+    return dict(row) if row else None
+
+
+async def set_password(conn: AsyncConnection, staff_id: str, password_hash: str | None) -> None:
+    """None clears it: no sign-in until the next invite sets one."""
+    await conn.execute(text("UPDATE auth_staff SET password_hash = :h WHERE staff_id = :i"),
+                       {"h": password_hash, "i": staff_id})
+
+
+async def login_throttled(conn: AsyncConnection, email: str, ip: str) -> bool:
+    row = (await conn.execute(text("""
+        SELECT count(*) FILTER (WHERE ip = :ip) AS here, count(*) AS everywhere
+        FROM auth_staff_login_failures WHERE email = :e AND failed_at > now() - CAST(:w AS interval)
+    """), {"e": email, "ip": ip, "w": FAILURE_WINDOW})).mappings().one()
+    return row["here"] >= MAX_FAILURES or row["everywhere"] >= MAX_FAILURES_PER_EMAIL
+
+
+async def record_failed_login(conn: AsyncConnection, email: str, ip: str) -> None:
+    await conn.execute(text("DELETE FROM auth_staff_login_failures WHERE failed_at < now() - interval '1 day'"))
+    await conn.execute(text("INSERT INTO auth_staff_login_failures (email, ip) VALUES (:e, :ip)"), {"e": email, "ip": ip})
+
+
+async def clear_failed_logins(conn: AsyncConnection, email: str, ip: str) -> None:
+    await conn.execute(text("DELETE FROM auth_staff_login_failures WHERE email = :e AND ip = :ip"), {"e": email, "ip": ip})
+
+
 async def remove_passkeys(conn: AsyncConnection, staff_id: str) -> int:
     deleted = (await conn.execute(text("DELETE FROM auth_passkeys WHERE subject = :s"), {"s": staff_id})).rowcount
     await conn.execute(text("DELETE FROM auth_challenges WHERE subject = :s"), {"s": staff_id})
@@ -140,7 +178,7 @@ async def use_invite(conn: AsyncConnection, token: str) -> None:
     await conn.execute(text("UPDATE auth_staff_invites SET used_at = now() WHERE token_hash = :h"), {"h": token_hash(token)})
 
 
-# --- Passkeys (looked up by the credential: the subject isn't known before the answer) ---
+# --- Passkeys (looked up by the credential, then checked against the flow's subject) ---
 
 async def passkey_by_credential(conn: AsyncConnection, credential_id: bytes) -> dict | None:
     row = (await conn.execute(text("""
@@ -151,14 +189,15 @@ async def passkey_by_credential(conn: AsyncConnection, credential_id: bytes) -> 
 
 # --- Ceremony state ---
 
-async def start_login(conn: AsyncConnection, login_challenge: str, challenge: bytes) -> str:
-    """A sign-in flow for this Hydra login: the WebAuthn challenge, 5 minutes."""
+async def start_login(conn: AsyncConnection, staff_id: str, login_challenge: str, challenge: bytes) -> str:
+    """The passkey step for this Hydra login, once staff_id's password was right: the
+    WebAuthn challenge, 5 minutes."""
     await conn.execute(text("DELETE FROM auth_challenges WHERE expires_at < now() - interval '1 day'"))
     flow_id = str(uuid.uuid4())
     await conn.execute(text("""
         INSERT INTO auth_challenges (id, subject, purpose, challenge, login_challenge, expires_at)
-        VALUES (:i, '', 'staff_login', :c, :lc, now() + :ttl)
-    """), {"i": flow_id, "c": challenge, "lc": login_challenge, "ttl": CHALLENGE_TTL})
+        VALUES (:i, :s, 'staff_login', :c, :lc, now() + :ttl)
+    """), {"i": flow_id, "s": staff_id, "c": challenge, "lc": login_challenge, "ttl": CHALLENGE_TTL})
     return flow_id
 
 
