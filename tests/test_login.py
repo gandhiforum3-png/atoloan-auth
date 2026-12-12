@@ -156,7 +156,7 @@ def test_right_code_accepts_the_login(client, fake_hydra, fake_db):
     resp = _code(client)
     assert resp.status_code == 303 and resp.headers["location"] == "http://hydra/after-login"
     (_, accepted), = fake_hydra.called("accept_login")
-    assert accepted == {"subject": "7", "remember_for": 43200, "amr": ["otp"], "context": {"typ": "customer"}}
+    assert accepted == {"subject": "7", "remember_for": 43200, "remember": True, "amr": ["otp"], "context": {"typ": "customer"}}
 
 
 @pytest.mark.parametrize("result,status,text", [

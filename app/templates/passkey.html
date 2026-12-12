@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ t['passkey_' ~ mode ~ '_title'] }}{% endblock %}
+{% block content %}
+<h1>{{ t['passkey_' ~ mode ~ '_title'] }}</h1>
+<p class="lead">{{ t['passkey_' ~ mode ~ '_lead'] }}</p>
+{% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
+<p class="alert" role="alert" id="passkey-error" hidden>{{ t.passkey_cancelled }}</p>
+<p class="alert" role="alert" id="passkey-unsupported" hidden>{{ t.passkey_unsupported }}</p>
+<noscript><p class="alert">{{ t.passkey_noscript }}</p></noscript>
+<form method="post" action="/login/passkey/{{ 'verify' if mode == 'login' else 'register' }}" id="passkey-form"
+      data-mode="{{ mode }}" data-options="{{ options }}">
+  <input type="hidden" name="login_challenge" value="{{ challenge }}">
+  <input type="hidden" name="flow" value="{{ flow }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <input type="hidden" name="credential" id="credential" value="">
+  <button type="button" id="passkey-button" autofocus>{{ t['passkey_button_' ~ mode] }}</button>
+</form>
+{% if mode == 'register' and can_defer %}
+<form method="post" action="/login/passkey/later">
+  <input type="hidden" name="login_challenge" value="{{ challenge }}">
+  <input type="hidden" name="flow" value="{{ flow }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <button type="submit" class="secondary">{{ t.setup_later.format(days=days) }}</button>
+</form>
+{% endif %}
+{% if mode == 'login' %}<p class="switch">{{ t.passkey_lost }}</p>{% endif %}
+<script src="/static/passkey.js" defer></script>
+{% endblock %}

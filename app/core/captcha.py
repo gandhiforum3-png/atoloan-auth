@@ -28,7 +28,7 @@ def client_ip(request: Request) -> str | None:
     return request.headers.get("x-real-ip") or (request.client.host if request.client else None)
 
 
-async def verify_captcha(token: str | None, ip: str | None) -> None:
+async def verify_captcha(token: str | None, ip: str | None, action: str = "login") -> None:
     """No-op when TURNSTILE_SECRET_KEY is unset locally; in a deployed env a missing
     secret refuses (CaptchaUnavailable) instead of silently skipping the check."""
     settings = get_settings()
@@ -52,7 +52,7 @@ async def verify_captcha(token: str | None, ip: str | None) -> None:
     # The token must have been minted for this form, on this service's own page
     if not (
         result.get("success") is True
-        and result.get("action") == "login"
+        and result.get("action") == action
         and result.get("hostname") == urlsplit(settings.public_url).hostname
     ):
         raise CaptchaFailed

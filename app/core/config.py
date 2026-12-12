@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     auth_jwks_url: str = ""
     # How long a sign-in is remembered (Hydra's login session), in seconds
     login_remember_seconds: int = 12 * 60 * 60
+    # Dealers sign in with a password and then a passkey (auth plan step 5b). A dealer
+    # without one may put off setting it up for this many days after first being asked.
+    dealer_passkey_grace_days: int = 14
 
     enable_docs: bool = False
 

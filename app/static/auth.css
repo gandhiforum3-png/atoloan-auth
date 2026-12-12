@@ -27,3 +27,6 @@ button { width: 100%; padding: 12px; font: inherit; font-weight: 600; border: 0;
 .alert { margin: 0 0 16px; padding: 10px 12px; border-radius: 8px; background: var(--error-bg); color: var(--error); }
 .switch { margin: 16px 0 0; text-align: center; }
 a { color: var(--accent); }
+button.secondary { margin-top: 12px; background: transparent; color: var(--accent); border: 1px solid var(--border); }
+button:disabled { opacity: .6; cursor: not-allowed; }
+[hidden] { display: none !important; }

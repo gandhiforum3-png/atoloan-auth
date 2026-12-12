@@ -356,7 +356,11 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             check("a wrong dealer password is refused", response.status_code == 401, response.status_code)
             response = dealer_browser.post(f"{AUTH}/login/dealer", headers={"Origin": AUTH}, data={
                 "login_challenge": login_challenge, "email": DEALER_EMAIL.upper(), "password": DEALER_PASSWORD, "lang": "en"})
-            check("the right dealer password signs in", response.status_code == 303, response.status_code)
+            check("the right dealer password leads to the passkey step (setup, can be put off)",
+                  response.status_code == 200 and 'action="/login/passkey/later"' in response.text, response.status_code)
+            response = dealer_browser.post(f"{AUTH}/login/passkey/later", headers={"Origin": AUTH}, data={
+                "login_challenge": login_challenge, "flow": form_value(response.text, "flow"), "lang": "en"})
+            check("'later' signs in within the setup period", response.status_code == 303, response.status_code)
             url, _ = follow(dealer_browser, response.headers["location"])
             query = parse_qs(urlsplit(url).query)
             response = token({"grant_type": "authorization_code", "code": query["code"][0], "redirect_uri": REDIRECT_URI,
@@ -468,6 +472,8 @@ secrets: {{system: [{secrets.token_hex(24)}]}}
             proc.wait(timeout=10)
         if DEALER_HUB_DIR:
             psql(f"DELETE FROM dealer_users WHERE user_id = '{DEALER_USER_ID}'", db="dealerhub")
+            for table in ("auth_challenges", "auth_second_factor", "auth_passkeys"):
+                psql(f"DELETE FROM {table} WHERE subject = '{DEALER_USER_ID}'")
             psql(f"DELETE FROM dealerships WHERE dealer_id = '{DEALER_ID}'", db="dealerhub")
         psql(f"DELETE FROM customer_login_codes WHERE email = '{EMAIL}'")
         psql(f"DELETE FROM users WHERE email = '{EMAIL}'")

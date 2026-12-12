@@ -57,11 +57,14 @@ async def get_login_request(challenge: str) -> dict:
     return await _call("GET", "login", "", challenge)
 
 
-async def accept_login(challenge: str, *, subject: str, remember_for: int, amr: list[str], context: dict) -> str:
+async def accept_login(challenge: str, *, subject: str, remember_for: int, amr: list[str], context: dict,
+                       remember: bool = True) -> str:
+    # remember_for 0 would mean "for the browser session", so a sign-in that mustn't be
+    # remembered says remember=False instead
     return _redirect(await _call("PUT", "login", "accept", challenge, {
         "subject": subject,
-        "remember": True,
-        "remember_for": remember_for,
+        "remember": remember,
+        "remember_for": remember_for if remember else 0,
         "amr": amr,
         "context": context,
     }))

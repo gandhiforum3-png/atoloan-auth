@@ -16,6 +16,8 @@ from app.api.consent import router as consent_router
 from app.api.health import router as health_router
 from app.api.internal import router as internal_router
 from app.api.login import router as login_router
+from app.api.passkey_login import router as passkey_router
+from app.api.reset import router as reset_router
 from app.core.config import get_settings
 
 logging.basicConfig(level=logging.INFO)
@@ -69,5 +71,7 @@ async def guards(request: Request, call_next):
 app.mount("/static", StaticFiles(directory=str(Path(__file__).resolve().parent / "static")), name="static")
 app.include_router(health_router)
 app.include_router(login_router)
+app.include_router(passkey_router)
+app.include_router(reset_router)
 app.include_router(consent_router)
 app.include_router(internal_router)
