@@ -144,3 +144,34 @@ class ActingDealer:
                                 headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
         request.state.acting_dealer = principal
         return principal
+
+
+STAFF_HEADER = "x-staff-access-token"
+
+
+class ActingStaff:
+    """The Atoloan staff member a service call is made for (auth plan step 5c): their own
+    access token (typ "staff", audience atoloans-admin-api), forwarded by dealer-hub in
+    X-Staff-Access-Token beside its service token. The admin counterpart of ActingDealer:
+    this proves which person is acting, the service token which service is asking.
+    401 if missing, invalid or not a staff member's token."""
+
+    def __init__(self, staff_verifier: TokenVerifier):
+        self.verifier = staff_verifier
+
+    async def __call__(self, request: Request) -> Principal:
+        token = (request.headers.get(STAFF_HEADER) or "").strip()
+        if not token:
+            raise _unauthorized()
+        try:
+            principal = await self.verifier.verify(token)
+        except AuthError as exc:
+            logger.info("staff token refused on %s %s: %s", request.method, request.url.path, exc.reason)
+            raise _unauthorized("invalid_token") from exc
+        except AuthUnavailable as exc:
+            raise HTTPException(status_code=503, detail="sign-in check unavailable") from exc
+        if principal.typ != "staff" or "staff" not in principal.roles:
+            logger.info("token for %s is not a staff member's on %s %s", principal.sub, request.method, request.url.path)
+            raise _unauthorized("invalid_token")
+        request.state.acting_staff = principal
+        return principal
