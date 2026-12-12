@@ -52,6 +52,32 @@
     "skip_logout_consent": true
   },
   {
+    "client_id": "staff-web",
+    "client_name": "Atoloans Staff Admin",
+    "client_secret": "${STAFF_WEB_CLIENT_SECRET}",
+    "token_endpoint_auth_method": "client_secret_basic",
+    "grant_types": [
+      "authorization_code",
+      "refresh_token"
+    ],
+    "response_types": [
+      "code"
+    ],
+    "scope": "openid offline_access email",
+    "audience": [
+      "atoloans-admin-api"
+    ],
+    "redirect_uris": [
+      "${STAFF_WEB_REDIRECT_URI}"
+    ],
+    "post_logout_redirect_uris": [
+      "${STAFF_WEB_POST_LOGOUT_URI}"
+    ],
+    "access_token_strategy": "jwt",
+    "skip_consent": true,
+    "skip_logout_consent": true
+  },
+  {
     "client_id": "atoloan-api",
     "client_name": "atoloan-backend",
     "client_secret": "${ATOLOAN_API_CLIENT_SECRET}",
@@ -75,7 +101,7 @@
       "client_credentials"
     ],
     "response_types": [],
-    "scope": "creditunions:read creditunions:write ratesheets:upload loanapplications:read customers:admin softpull:run creditreports:read sessions:revoke passkeys:read passkeys:reset",
+    "scope": "creditunions:read creditunions:write ratesheets:upload loanapplications:read customers:admin softpull:run creditreports:read sessions:revoke passkeys:read passkeys:reset staff:read staff:manage",
     "audience": [
       "atoloans-api",
       "atoloans-bank-finder",

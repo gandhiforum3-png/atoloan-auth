@@ -45,6 +45,9 @@ services:
       DEALER_WEB_CLIENT_SECRET: ${DEALER_WEB_CLIENT_SECRET:?set it in .env}
       DEALER_WEB_REDIRECT_URI: ${DEALER_WEB_REDIRECT_URI:-http://localhost:4181/oauth2/callback}
       DEALER_WEB_POST_LOGOUT_URI: ${DEALER_WEB_POST_LOGOUT_URI:-http://localhost:5175/}
+      STAFF_WEB_CLIENT_SECRET: ${STAFF_WEB_CLIENT_SECRET:?set it in .env}
+      STAFF_WEB_REDIRECT_URI: ${STAFF_WEB_REDIRECT_URI:-http://localhost:4182/oauth2/callback}
+      STAFF_WEB_POST_LOGOUT_URI: ${STAFF_WEB_POST_LOGOUT_URI:-http://localhost:5176/}
       ATOLOAN_API_CLIENT_SECRET: ${ATOLOAN_API_CLIENT_SECRET:?set it in .env}
       DEALER_HUB_CLIENT_SECRET: ${DEALER_HUB_CLIENT_SECRET:?set it in .env}
       BANK_FINDER_CLIENT_SECRET: ${BANK_FINDER_CLIENT_SECRET:?set it in .env}
@@ -93,6 +96,19 @@ services:
     environment:
       OAUTH2_PROXY_CLIENT_SECRET: ${DEALER_WEB_CLIENT_SECRET:?set it in .env}
       OAUTH2_PROXY_COOKIE_SECRET: ${DEALER_PROXY_COOKIE_SECRET:?set it in .env}
+      OAUTH2_PROXY_REDIS_CONNECTION_URL: redis://localhost:6379
+      OAUTH2_PROXY_OIDC_ISSUER_URL: http://localhost:4444
+    network_mode: host
+
+  # The staff admin site's gateway (auth plan step 5c): http://localhost:4182/oauth2/start?rd=http://localhost:5176/
+  oauth2-proxy-staff:
+    image: *o2p-image
+    command: --config /etc/oauth2-proxy.cfg
+    depends_on: [hydra, valkey]
+    volumes: ["./oauth2-proxy/staff.cfg:/etc/oauth2-proxy.cfg:ro"]
+    environment:
+      OAUTH2_PROXY_CLIENT_SECRET: ${STAFF_WEB_CLIENT_SECRET:?set it in .env}
+      OAUTH2_PROXY_COOKIE_SECRET: ${STAFF_PROXY_COOKIE_SECRET:?set it in .env}
       OAUTH2_PROXY_REDIS_CONNECTION_URL: redis://localhost:6379
       OAUTH2_PROXY_OIDC_ISSUER_URL: http://localhost:4444
     network_mode: host

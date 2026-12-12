@@ -10,9 +10,11 @@ GET /error                        Hydra's error page for errors it can't send ba
 Access-token claims (top level, oauth2.allowed_top_level_claims in hydra.yml):
   customers  typ "customer", email (verified by the code)
   dealers    sub = the user (USR-…); typ "dealer", dealer_id (their dealership), dealer_role
-             (owner | manager | staff), email, roles (["dealer"], plus "admin" for Atoloan staff
-             until they get their own sign-in, auth plan step 5c)
-ID-token claims: typ, email; email_verified for customers; dealer_id, dealer_role and name for dealers.
+             (owner | manager | staff), email, roles ["dealer"]
+  staff      sub = the staff member (STF-…); typ "staff", email, roles ["staff"]. Atoloan staff
+             sign in on their own client (auth plan step 5c); a dealer token is never an admin's.
+ID-token claims: typ, email; email_verified for customers; dealer_id, dealer_role and name for
+dealers; name for staff.
 Re-checked here on every consent, so a closed, disabled or deactivated account
 gets no new tokens.
 """
@@ -26,6 +28,7 @@ from app.copy import pick_language
 from app.db import get_engine
 from app.integrations import dealer_hub, hydra
 from app.services import customers
+from app.services import staff as staff_service
 
 logger = logging.getLogger(__name__)
 
@@ -62,11 +65,20 @@ async def _session_for(consent: dict) -> dict | None:
         if user.get("role") not in ("owner", "manager", "staff"):
             logger.error("dealer user %s has no known role", subject)
             return None
-        roles = ["dealer", "admin"] if user.get("is_admin") else ["dealer"]
+        # Admin rights are staff tokens' now: a dealer's never carry them, whatever dealer-hub says
         claims = {"typ": "dealer", "dealer_id": user["dealer_id"], "dealer_role": user["role"], "email": user["email"]}
         return {
-            "access_token": {**claims, "roles": roles},
+            "access_token": {**claims, "roles": ["dealer"]},
             "id_token": {**claims, "name": user.get("name")},
+        }
+    if typ == "staff":
+        async with get_engine().connect() as conn:
+            member = await staff_service.active_staff(conn, subject)
+        if member is None:
+            return None
+        return {
+            "access_token": {"typ": "staff", "email": member["email"], "roles": ["staff"]},
+            "id_token": {"typ": "staff", "email": member["email"], "name": member["name"]},
         }
     return None
 

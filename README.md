@@ -62,6 +62,35 @@ Password reset: *Forgot your password?* on the dealer form leads to `/reset`.
   Every open link of the user is spent, and every Hydra session ends.
 - **The passkey:** still asked for at the next sign-in.
 
+## Atoloan staff (auth plan step 5c)
+
+Staff sign in to the staff admin site with **a passkey alone**: no password, no email typed.
+Their Hydra client is `staff-web` (`STAFF_CLIENTS`); their tokens are for the admin API only
+(audience `atoloans-admin-api`, `typ` `staff`, `roles` `["staff"]`, `sub` `STF-…`). Dealer
+tokens never carry an admin role any more.
+
+- **Sign-in:** *Sign in with a passkey*. The browser offers every passkey it has for this
+  site (discoverable credentials; user verification required: PIN, fingerprint or face).
+  The passkey's user handle names the staff member and must match the stored passkey's
+  owner, who must be active. Accepted with `amr` `["hwk"]`. A browser Hydra remembers goes
+  straight back if the staff member is still active.
+- **Invites:** a staff member is created by another staff member on the admin site (through
+  dealer-hub's admin API) or by `scripts/create_staff.py`. They get a single-use link,
+  `/staff/invite/{token}` (`STAFF_INVITE_HOURS`, 72; SHA-256 stored only). It creates their
+  passkey (discoverable, user verification required) and points them to `ADMIN_SITE_URL`.
+- **Lost passkey:** another staff member resets it: their passkeys are removed, their
+  sessions end and a new invite is emailed. Nobody can reset or deactivate themselves, and
+  the last active staff member can't be deactivated.
+- **Bootstrap and today's admins:** the dealer users with `is_admin` become staff. Export
+  them with dealer-hub's legacy-admin script (CSV `email,name`), then:
+
+  ```bash
+  python scripts/create_staff.py --csv admins.csv          # or --email ana@atoloans.com --name "Ana Ruiz"
+  ```
+
+  It skips emails that are already staff, prints each invite link, and emails it when
+  `SES_FROM_EMAIL` is set.
+
 Services check the access tokens with [`client/`](client/README.md) (`atoloans-auth-client`). Browsers reach them through the gateway below. Next in step 2: the Kubernetes manifests.
 
 ## Tokens
@@ -69,8 +98,9 @@ Services check the access tokens with [`client/`](client/README.md) (`atoloans-a
 | Token | Lifetime | Contents |
 |---|---|---|
 | Access, customer (JWT, ES256) | 5 min | `iss`, `sub` (account id), `aud` (`atoloans-api`), `scp`, `typ` = `customer`, `email` |
-| Access, dealer (JWT, ES256) | 5 min | `sub` = the user (`USR-…`), `aud` (`atoloans-dealer-api`), `typ` = `dealer`, `dealer_id` (their dealership), `dealer_role` (`owner`, `manager` or `staff`), `email`, `roles` (`dealer`, plus `admin` for Atoloan staff until step 5c) |
-| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers; dealers `["pwd","hwk"]` with a passkey, `["pwd"]` during the setup period), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `dealer_role`, `name` |
+| Access, dealer (JWT, ES256) | 5 min | `sub` = the user (`USR-…`), `aud` (`atoloans-dealer-api`), `typ` = `dealer`, `dealer_id` (their dealership), `dealer_role` (`owner`, `manager` or `staff`), `email`, `roles` (`dealer`) |
+| Access, staff (JWT, ES256) | 5 min | `sub` = the staff member (`STF-…`), `aud` (`atoloans-admin-api`), `typ` = `staff`, `email`, `roles` (`staff`) |
+| ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers; dealers `["pwd","hwk"]` with a passkey, `["pwd"]` during the setup period), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `dealer_role`, `name`; staff `amr` `["hwk"]`, `name` |
 | Refresh (opaque) | 12 h | Rotates on every use; reusing an old one revokes the whole chain |
 
 Each app's tokens carry its own audience, so a customer token is refused by the dealer API and
@@ -107,14 +137,14 @@ one would make Hydra revoke the session.
 **Sign-out:** `/oauth2/sign_out` deletes the session and also ends the Hydra session,
 server-side, with the ID token as the hint.
 
-| | Customer | Dealer |
-|---|---|---|
-| Hydra client | `customer-web` | `dealer-web` |
-| Port (local) | 4180 | 4181 |
-| Access-token audience | `atoloans-api` | `atoloans-dealer-api` |
-| API routes (401, no redirect) | `/me`, `/findback`, `/applications…` | everything |
+| | Customer | Dealer | Staff |
+|---|---|---|---|
+| Hydra client | `customer-web` | `dealer-web` | `staff-web` |
+| Port (local) | 4180 | 4181 | 4182 |
+| Access-token audience | `atoloans-api` | `atoloans-dealer-api` | `atoloans-admin-api` |
+| API routes (401, no redirect) | `/me`, `/findback`, `/applications…` | everything | everything |
 
-`docker compose up` starts both proxies with Valkey. The end-to-end script runs the customer
+`docker compose up` starts the three proxies with Valkey. The end-to-end script runs the customer
 proxy against real Hydra, with `O2P_BIN` and `REDIS_URL` set. It checks:
 - sign-in through the proxy;
 - the cookie's flags;
@@ -134,7 +164,7 @@ allowed only the audiences and scopes it needs:
 | `atoloan-api` | rate-sheets | `atoloans-rate-sheets` | `ratesheets:parse`, `ratesheets:ingest` |
 | `dealer-hub` | atoloan-api | `atoloans-api` | `creditunions:read`, `creditunions:write`, `ratesheets:upload`, `loanapplications:read`, `customers:admin` |
 | `dealer-hub` | bank-finder | `atoloans-bank-finder` | `softpull:run`, `creditreports:read` |
-| `dealer-hub` | this service | `atoloans-auth` | `sessions:revoke`, `passkeys:read`, `passkeys:reset` |
+| `dealer-hub` | this service | `atoloans-auth` | `sessions:revoke`, `passkeys:read`, `passkeys:reset`, `staff:read`, `staff:manage` |
 | `bank-finder` | dealer-hub | `atoloans-dealer-api` | `banknetwork:read` |
 | `atoloans-auth` | dealer-hub | `atoloans-dealer-api` | `dealers:authenticate` |
 
@@ -164,6 +194,12 @@ no token exchange (RFC 8693), so the dealer's token itself is the proof. See `cl
 | `POST /internal/users/{user_id}/revoke-sessions` | dealer-hub's service token only (scope `sessions:revoke`), from inside the cluster (404 through the ingress): ends every Hydra session of a dealer user after a password change or reset, a role change, or a deactivation (of the user or their dealership). Revokes the consent sessions (refresh tokens) and login sessions; a JWT access token already issued lasts until it expires (5 min) |
 | `POST /internal/passkeys/status` | dealer-hub (scope `passkeys:read`): `{"user_ids": [...]}` (at most 200 `USR-…`) → `{id: {passkeys, enroll_deadline}}` for its user list |
 | `DELETE /internal/users/{user_id}/passkeys` | dealer-hub (scope `passkeys:reset`): remove the user's passkeys, start a fresh setup period, end their sessions |
+| `POST /login/staff/verify` | Staff: check the passkey (discoverable, user verified), accept the login |
+| `GET`/`POST /staff/invite/{token}` | A new staff member creates their passkey (single use, 72 h) |
+| `GET /internal/staff` | dealer-hub (scope `staff:read`): `[{staff_id, email, name, active, created_at, last_login_at, passkeys}]` |
+| `POST /internal/staff` | dealer-hub (scope `staff:manage`): `{email, name, actor}` → 201, the invite is emailed; 409 for a taken email; 502 if the email fails (the staff member stays: reset to resend) |
+| `PATCH /internal/staff/{staff_id}` | dealer-hub (scope `staff:manage`): `{active, actor}`; 409 for deactivating yourself or the last active staff member; deactivating ends their sessions |
+| `POST /internal/staff/{staff_id}/reset` | dealer-hub (scope `staff:manage`): `{actor}` → 204: removes their passkeys, ends their sessions, emails a new invite; 409 for yourself |
 | `GET /health`, `GET /health/ready` | Liveness; readiness checks the database and Hydra |
 
 Every page: `Cache-Control: no-store`, `Referrer-Policy: no-referrer` (challenges are in URLs),
@@ -183,6 +219,12 @@ Dealer passkeys and resets, in the same database (schema also atoloan-backend's)
 | `auth_second_factor` | `subject` → `enroll_deadline`, set the first time a dealer without a passkey signs in |
 | `auth_challenges` | sign-ins in progress (`passkey_login`, `passkey_register`) and setup codes (`enroll_code`), bound to the Hydra `login_challenge`; expire within 15 minutes |
 | `auth_password_resets` | SHA-256 of each reset token, its user and email, expiry, when used, the requesting address |
+| `auth_staff` | staff members: `staff_id` (`STF-…`, from `auth_staff_id_seq`), email (unique in any case), name, active, `last_login_at`, `created_by` |
+| `auth_staff_invites` | SHA-256 of each invite token, its staff member, expiry, when used |
+
+`auth_passkeys` holds staff passkeys too (`subject` `STF-…`). `auth_challenges` also holds
+staff sign-ins (`staff_login`, subject `''` until the passkey answers) and invite
+registrations (`staff_register`, bound to the invite).
 
 ## Local development
 
@@ -252,4 +294,7 @@ HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
 | `AUTH_TOKEN_URL` / `AUTH_JWKS_URL` | — | only where the issuer URL isn't reachable (docker compose) |
 | `LOGIN_REMEMBER_SECONDS` | 43200 | how long Hydra remembers a sign-in |
 | `DEALER_PASSKEY_GRACE_DAYS` | 14 | how long a dealer may put off setting up a passkey |
+| `STAFF_CLIENTS` | staff-web | Hydra clients whose users are Atoloan staff (a passkey alone) |
+| `ADMIN_SITE_URL` | http://localhost:5176 | where a staff invite sends the new staff member |
+| `STAFF_INVITE_HOURS` | 72 | how long a staff invite link works |
 | `ENABLE_DOCS` | false | expose `/docs` |

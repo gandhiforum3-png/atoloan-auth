@@ -161,7 +161,8 @@ def test_remembered_dealer_when_dealer_hub_is_down_is_not_let_in(client, dealer_
     assert not dealer_app.called("accept_login")
 
 
-@pytest.mark.parametrize("is_admin,roles", [(False, ["dealer"]), (True, ["dealer", "admin"])])
+# Admin rights are staff tokens' (auth plan step 5c): never a dealer's, whatever dealer-hub says
+@pytest.mark.parametrize("is_admin,roles", [(False, ["dealer"]), (True, ["dealer"])])
 def test_dealer_consent_claims(client, dealer_app, hub, fake_db, is_admin, roles):
     hub["dealer"]["is_admin"] = is_admin
     resp = client.get("/consent", params={"consent_challenge": "cc"})

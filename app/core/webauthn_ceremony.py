@@ -69,9 +69,12 @@ def _descriptors(passkeys: list[dict]) -> list[PublicKeyCredentialDescriptor]:
     return out
 
 
-def registration_options(*, challenge: bytes, subject: str, email: str, name: str | None, existing: list[dict]) -> str:
-    """JSON for navigator.credentials.create(): a discoverable passkey if the
-    authenticator can, user verification if it can, never a second one on the same device."""
+def registration_options(*, challenge: bytes, subject: str, email: str, name: str | None, existing: list[dict],
+                         strict: bool = False) -> str:
+    """JSON for navigator.credentials.create(): never a second passkey on the same device.
+    Dealers: a discoverable passkey and user verification if the authenticator can.
+    Staff (`strict`): both required, since their passkey is the only factor and they
+    sign in without typing who they are."""
     options = generate_registration_options(
         rp_id=rp_id(),
         rp_name=RP_NAME,
@@ -81,22 +84,23 @@ def registration_options(*, challenge: bytes, subject: str, email: str, name: st
         challenge=challenge,
         timeout=TIMEOUT_MS,
         authenticator_selection=AuthenticatorSelectionCriteria(
-            resident_key=ResidentKeyRequirement.PREFERRED,
-            user_verification=UserVerificationRequirement.PREFERRED,
+            resident_key=ResidentKeyRequirement.REQUIRED if strict else ResidentKeyRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.REQUIRED if strict else UserVerificationRequirement.PREFERRED,
         ),
         exclude_credentials=_descriptors(existing),
     )
     return options_to_json(options)
 
 
-def authentication_options(*, challenge: bytes, passkeys: list[dict]) -> str:
-    """JSON for navigator.credentials.get(), limited to this user's passkeys."""
+def authentication_options(*, challenge: bytes, passkeys: list[dict], strict: bool = False) -> str:
+    """JSON for navigator.credentials.get(), limited to this user's passkeys. With no
+    passkeys listed (staff), the browser offers every passkey it has for this site."""
     options = generate_authentication_options(
         rp_id=rp_id(),
         challenge=challenge,
         timeout=TIMEOUT_MS,
         allow_credentials=_descriptors(passkeys),
-        user_verification=UserVerificationRequirement.PREFERRED,
+        user_verification=UserVerificationRequirement.REQUIRED if strict else UserVerificationRequirement.PREFERRED,
     )
     return options_to_json(options)
 
@@ -110,7 +114,17 @@ def credential_id_of(credential_json: str) -> bytes:
         raise CeremonyFailed("malformed credential") from exc
 
 
-def verify_registration(credential_json: str, *, challenge: bytes) -> NewPasskey:
+def user_handle_of(credential_json: str) -> bytes | None:
+    """The user handle a discoverable passkey returns (the user.id given at registration)."""
+    try:
+        handle = json.loads(credential_json).get("response", {}).get("userHandle")
+        return base64url_to_bytes(handle) if handle else None
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise CeremonyFailed("malformed user handle") from exc
+
+
+def verify_registration(credential_json: str, *, challenge: bytes, strict: bool = False) -> NewPasskey:
+    """`strict`: the authenticator must have verified the user (PIN, fingerprint, face)."""
     settings = get_settings()
     try:
         verified = verify_registration_response(
@@ -118,6 +132,7 @@ def verify_registration(credential_json: str, *, challenge: bytes) -> NewPasskey
             expected_challenge=challenge,
             expected_rp_id=rp_id(),
             expected_origin=settings.public_origin,
+            require_user_verification=strict,
         )
         transports = json.loads(credential_json).get("response", {}).get("transports")
     except (WebAuthnException, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -131,8 +146,10 @@ def verify_registration(credential_json: str, *, challenge: bytes) -> NewPasskey
     )
 
 
-def verify_authentication(credential_json: str, *, challenge: bytes, public_key: bytes, sign_count: int) -> int:
-    """The authenticator's new sign count; CeremonyFailed if it doesn't verify."""
+def verify_authentication(credential_json: str, *, challenge: bytes, public_key: bytes, sign_count: int,
+                          strict: bool = False) -> int:
+    """The authenticator's new sign count; CeremonyFailed if it doesn't verify.
+    `strict`: the authenticator must have verified the user."""
     settings = get_settings()
     try:
         verified = verify_authentication_response(
@@ -142,6 +159,7 @@ def verify_authentication(credential_json: str, *, challenge: bytes, public_key:
             expected_origin=settings.public_origin,
             credential_public_key=public_key,
             credential_current_sign_count=sign_count,
+            require_user_verification=strict,
         )
     except (WebAuthnException, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise CeremonyFailed(type(exc).__name__) from exc

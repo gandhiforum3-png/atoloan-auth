@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ t.invite_title }}{% endblock %}
+{% block content %}
+<h1>{{ t.invite_title }}</h1>
+<p class="lead">{{ t.invite_lead.format(name=name, email=email) }}</p>
+{% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
+<p class="alert" role="alert" id="passkey-error" hidden>{{ t.passkey_cancelled }}</p>
+<p class="alert" role="alert" id="passkey-unsupported" hidden>{{ t.passkey_unsupported }}</p>
+<noscript><p class="alert">{{ t.passkey_noscript }}</p></noscript>
+<form method="post" action="/staff/invite/{{ token }}" id="passkey-form" data-mode="register" data-options="{{ options }}">
+  <input type="hidden" name="flow" value="{{ flow }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <input type="hidden" name="credential" id="credential" value="">
+  <button type="button" id="passkey-button" autofocus>{{ t.invite_button }}</button>
+</form>
+<script src="/static/passkey.js" defer></script>
+{% endblock %}

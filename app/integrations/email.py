@@ -68,6 +68,24 @@ _RESET = {
 }
 
 
+_STAFF_INVITE = {
+    "en": (
+        "Your Atoloans staff sign-in",
+        "Hi {name},\n\nYou've been given access to the Atoloans staff admin site. "
+        "Create the passkey you'll sign in with here (the link works once, for {hours} hours):\n{link}\n\n"
+        "Use your phone's or computer's screen lock, or a security key. No password is needed.\n"
+        "If you weren't expecting this, ignore this email.",
+    ),
+    "es": (
+        "Tu acceso de personal de Atoloans",
+        "Hola {name}:\n\nTe dieron acceso al sitio de administración del personal de Atoloans. "
+        "Crea aquí la llave de acceso con la que iniciarás sesión (el enlace funciona una vez, durante {hours} horas):\n{link}\n\n"
+        "Usa el bloqueo de pantalla de tu teléfono o computadora, o una llave de seguridad. No necesitas contraseña.\n"
+        "Si no lo esperabas, ignora este correo.",
+    ),
+}
+
+
 def _send(to: str, subject: str, body: str, dev_note: str) -> None:
     settings = get_settings()
     if not settings.ses_from_email:
@@ -100,6 +118,11 @@ def send_passkey_code(to: str, code: str, language: str) -> None:
 def send_reset_link(to: str, link: str, language: str) -> None:
     subject, body = _RESET.get(language, _RESET["en"])
     _send(to, subject, body.format(link=link), f"password reset link {link}")
+
+
+def send_staff_invite(to: str, name: str, link: str, hours: int, language: str = "en") -> None:
+    subject, body = _STAFF_INVITE.get(language, _STAFF_INVITE["en"])
+    _send(to, subject, body.format(name=name, link=link, hours=hours), f"staff invite link {link}")
 
 
 def send_disabled_notice(to: str, language: str) -> None:
