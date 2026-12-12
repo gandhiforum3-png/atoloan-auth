@@ -99,7 +99,7 @@ Services check the access tokens with [`client/`](client/README.md) (`atoloans-a
 |---|---|---|
 | Access, customer (JWT, ES256) | 5 min | `iss`, `sub` (account id), `aud` (`atoloans-api`), `scp`, `typ` = `customer`, `email` |
 | Access, dealer (JWT, ES256) | 5 min | `sub` = the user (`USR-…`), `aud` (`atoloans-dealer-api`), `typ` = `dealer`, `dealer_id` (their dealership), `dealer_role` (`owner`, `manager` or `staff`), `email`, `roles` (`dealer`) |
-| Access, staff (JWT, ES256) | 5 min | `sub` = the staff member (`STF-…`), `aud` (`atoloans-admin-api`), `typ` = `staff`, `email`, `roles` (`staff`) |
+| Access, staff (JWT, ES256) | 5 min | `sub` = the staff member (`STF-…`), `aud` (`atoloans-admin-api`), `typ` = `staff`, `email`, `name`, `roles` (`staff`) |
 | ID (JWT, ES256) | 5 min | `sub`, `nonce`, `amr` (`["otp"]` customers; dealers `["pwd","hwk"]` with a passkey, `["pwd"]` during the setup period), `typ`, `email`; customers `email_verified`; dealers `dealer_id`, `dealer_role`, `name`; staff `amr` `["hwk"]`, `name` |
 | Refresh (opaque) | 12 h | Rotates on every use; reusing an old one revokes the whole chain |
 
