@@ -109,6 +109,7 @@ def _verify(client, page, credential):
 def test_the_sign_in_page_asks_for_email_and_password(client, staff_app, fake_db, fake_staff):
     page = _sign_in_page(client)
     assert 'type="password"' in page.text and 'name="email"' in page.text and "data-options" not in page.text
+    assert 'class="hero hero--staff"' in page.text and "Atoloan Staff" in page.text
 
 
 def test_staff_sign_in_password_then_passkey(client, staff_app, fake_db, fake_2fa, fake_staff):

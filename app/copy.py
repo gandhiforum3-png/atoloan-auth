@@ -97,6 +97,16 @@ COPY = {
         "staff_done_title": "Your sign-in is ready",
         "staff_done_lead": "Sign in to the staff admin site with your email and password, then your passkey.",
         "staff_done_link": "Go to the admin site",
+        # The left-hand panel: which site this sign-in is for (see pages.SITE_OF)
+        "hero_dealer_name": "Atoloan Dealer Hub",
+        "hero_dealer_title": "Accelerate Your Financing Workflow",
+        "hero_dealer_lead": "Run instant soft credit pulls, secure instant approvals, and coordinate with bank networks from one central portal designed for high-performance dealerships.",
+        "hero_staff_name": "Atoloan Staff",
+        "hero_staff_title": "Atoloan Staff",
+        "hero_staff_lead": "Approve lenders, manage dealerships and help customers.",
+        "hero_customer_name": "Atoloans",
+        "hero_customer_title": "Your auto loan, simpler",
+        "hero_customer_lead": "Check your rates and follow your applications in one place.",
     },
     "es": {
         "title": "Inicia sesión en Atoloans",
@@ -194,6 +204,15 @@ COPY = {
         "staff_done_title": "Tu acceso está listo",
         "staff_done_lead": "Inicia sesión en el sitio de administración del personal con tu correo y contraseña, y luego tu llave de acceso.",
         "staff_done_link": "Ir al sitio de administración",
+        "hero_dealer_name": "Atoloan Dealer Hub",
+        "hero_dealer_title": "Acelera tu flujo de financiamiento",
+        "hero_dealer_lead": "Consultas de crédito suaves al instante, aprobaciones rápidas y coordinación con tu red de bancos, desde un solo portal diseñado para concesionarios de alto rendimiento.",
+        "hero_staff_name": "Atoloan Staff",
+        "hero_staff_title": "Personal de Atoloan",
+        "hero_staff_lead": "Aprueba prestamistas, administra concesionarios y ayuda a los clientes.",
+        "hero_customer_name": "Atoloans",
+        "hero_customer_title": "Tu préstamo de auto, más simple",
+        "hero_customer_lead": "Consulta tus tasas y sigue tus solicitudes en un solo lugar.",
     },
 }
 

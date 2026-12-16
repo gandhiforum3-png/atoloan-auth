@@ -30,6 +30,7 @@ def test_login_page_shows_the_email_form(client, fake_hydra, fake_db):
     resp = client.get("/login", params={"login_challenge": "lc"})
     assert resp.status_code == 200
     assert 'action="/login/email"' in resp.text and 'name="login_challenge" value="lc"' in resp.text
+    assert 'class="hero hero--customer"' in resp.text
 
 
 def test_login_page_speaks_spanish_when_asked(client, fake_hydra, fake_db):

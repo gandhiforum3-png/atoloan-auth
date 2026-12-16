@@ -60,6 +60,7 @@ def test_dealer_app_gets_the_password_form(client, dealer_app, hub, fake_db):
     resp = client.get("/login", params={"login_challenge": "lc"})
     assert resp.status_code == 200 and 'action="/login/dealer"' in resp.text and 'type="password"' in resp.text
     assert 'action="/login/email"' not in resp.text
+    assert 'class="hero hero--dealer"' in resp.text and "Atoloan Dealer Hub" in resp.text
 
 
 def test_right_password_goes_on_to_the_passkey_step(client, dealer_app, hub, fake_db, fake_2fa):
