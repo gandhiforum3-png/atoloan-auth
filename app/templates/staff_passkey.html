@@ -6,7 +6,7 @@
 <p class="alert" role="alert" id="passkey-error" hidden>{{ t.passkey_cancelled }}</p>
 <p class="alert" role="alert" id="passkey-unsupported" hidden>{{ t.passkey_unsupported }}</p>
 <noscript><p class="alert">{{ t.passkey_noscript }}</p></noscript>
-<form method="post" action="/login/staff/verify" id="passkey-form" data-mode="login" data-options="{{ options }}">
+<form method="post" action="{{ base }}/login/staff/verify" id="passkey-form" data-mode="login" data-options="{{ options }}">
   <input type="hidden" name="login_challenge" value="{{ challenge }}">
   <input type="hidden" name="flow" value="{{ flow }}">
   <input type="hidden" name="lang" value="{{ lang }}">
@@ -14,5 +14,5 @@
   <button type="button" id="passkey-button" autofocus>{{ t.staff_button }}</button>
 </form>
 <p class="switch">{{ t.staff_lost }}</p>
-<script src="/static/passkey.js" defer></script>
+<script src="{{ base }}/static/passkey.js" defer></script>
 {% endblock %}

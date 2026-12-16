@@ -50,6 +50,15 @@ class Settings(BaseSettings):
     staff_clients: str = "staff-web"
     # The staff admin site, where an invite sends a new staff member once their password and passkey exist
     admin_site_url: str = "http://localhost:5176"
+    # Sign-in on the sites' own addresses (app/core/sites.py): the dealer and staff
+    # sign-in pages served at e.g. https://dealer.<domain>/signin, the site's ingress
+    # sending that path here. Unset = those pages stay on PUBLIC_URL.
+    dealer_signin_url: str = ""
+    staff_signin_url: str = ""
+    # The passkeys' relying party: the domain they belong to. Must be PUBLIC_URL's host or a
+    # parent of it, and of every sign-in URL above (so, with those set, the shared parent
+    # domain). Unset = PUBLIC_URL's host. Changing it orphans every passkey already made.
+    webauthn_rp_id: str = ""
     staff_invite_hours: int = 72
 
     # dealer-hub-backend: dealer passwords live there until dealer accounts are

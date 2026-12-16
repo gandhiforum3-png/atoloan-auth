@@ -150,11 +150,12 @@ def test_sign_count_regression_is_refused():
     new = webauthn_ceremony.verify_registration(
         authenticator.create(webauthn_ceremony.registration_options(challenge=challenge, subject="USR-000012",
                                                                     email="a@b.example", name=None, existing=[])),
-        challenge=challenge)
+        challenge=challenge, origin=ORIGIN)
     challenge = webauthn_ceremony.new_challenge()
     answer = authenticator.get(webauthn_ceremony.authentication_options(challenge=challenge, passkeys=[]), count_step=3)
     with pytest.raises(webauthn_ceremony.CeremonyFailed):
-        webauthn_ceremony.verify_authentication(answer, challenge=challenge, public_key=new.public_key, sign_count=10)
+        webauthn_ceremony.verify_authentication(answer, challenge=challenge, public_key=new.public_key, sign_count=10,
+                                                origin=ORIGIN)
 
 
 def test_someone_elses_passkey_fails(client, fake_hydra, dealer, fake_db, fake_2fa):

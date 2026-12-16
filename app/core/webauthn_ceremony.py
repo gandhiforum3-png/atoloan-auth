@@ -49,7 +49,10 @@ class NewPasskey:
 
 
 def rp_id() -> str:
-    return urlsplit(get_settings().public_url).hostname or "localhost"
+    """The domain passkeys belong to: WEBAUTHN_RP_ID (a parent domain shared with the
+    sites' sign-in addresses), else PUBLIC_URL's host."""
+    settings = get_settings()
+    return settings.webauthn_rp_id or urlsplit(settings.public_url).hostname or "localhost"
 
 
 def new_challenge() -> bytes:
@@ -123,15 +126,15 @@ def user_handle_of(credential_json: str) -> bytes | None:
         raise CeremonyFailed("malformed user handle") from exc
 
 
-def verify_registration(credential_json: str, *, challenge: bytes, strict: bool = False) -> NewPasskey:
-    """`strict`: the authenticator must have verified the user (PIN, fingerprint, face)."""
-    settings = get_settings()
+def verify_registration(credential_json: str, *, challenge: bytes, origin: str, strict: bool = False) -> NewPasskey:
+    """`origin`: the page's own (sites.page_origin), which the browser signs.
+    `strict`: the authenticator must have verified the user (PIN, fingerprint, face)."""
     try:
         verified = verify_registration_response(
             credential=credential_json,
             expected_challenge=challenge,
             expected_rp_id=rp_id(),
-            expected_origin=settings.public_origin,
+            expected_origin=origin,
             require_user_verification=strict,
         )
         transports = json.loads(credential_json).get("response", {}).get("transports")
@@ -147,16 +150,15 @@ def verify_registration(credential_json: str, *, challenge: bytes, strict: bool 
 
 
 def verify_authentication(credential_json: str, *, challenge: bytes, public_key: bytes, sign_count: int,
-                          strict: bool = False) -> int:
+                          origin: str, strict: bool = False) -> int:
     """The authenticator's new sign count; CeremonyFailed if it doesn't verify.
-    `strict`: the authenticator must have verified the user."""
-    settings = get_settings()
+    `origin`: the page's own (sites.page_origin). `strict`: the authenticator must have verified the user."""
     try:
         verified = verify_authentication_response(
             credential=credential_json,
             expected_challenge=challenge,
             expected_rp_id=rp_id(),
-            expected_origin=settings.public_origin,
+            expected_origin=origin,
             credential_public_key=public_key,
             credential_current_sign_count=sign_count,
             require_user_verification=strict,

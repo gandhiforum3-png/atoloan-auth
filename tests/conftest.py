@@ -20,6 +20,7 @@ def _settings(monkeypatch):
     for name, value in {
         "public_url": ORIGIN, "app_env": "", "customer_clients": "customer-web", "turnstile_secret_key": "",
         "turnstile_site_key": "", "ses_from_email": "", "customer_auth_secret": "", "login_remember_seconds": 43200,
+        "dealer_signin_url": "", "staff_signin_url": "", "webauthn_rp_id": "",
     }.items():
         monkeypatch.setattr(s, name, value)
 

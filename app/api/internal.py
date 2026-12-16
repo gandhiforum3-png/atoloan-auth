@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
+from app.core.sites import signin_base
 from app.core.service_auth import require_dealer_hub_scope
 from app.db import get_engine
 from app.integrations import hydra
@@ -145,7 +146,8 @@ def _staff_id(staff_id: str) -> str:
 
 
 def _invite_link(token: str) -> str:
-    return f"{get_settings().public_url.rstrip('/')}/staff/invite/{token}"
+    # On the admin site's address when staff sign in there (STAFF_SIGNIN_URL)
+    return f"{signin_base('staff')}/staff/invite/{token}"
 
 
 async def _email_invite(member: dict, token: str) -> None:

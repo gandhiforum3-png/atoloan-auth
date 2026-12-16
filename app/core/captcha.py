@@ -28,8 +28,8 @@ def client_ip(request: Request) -> str | None:
     return request.headers.get("x-real-ip") or (request.client.host if request.client else None)
 
 
-async def verify_captcha(token: str | None, ip: str | None, action: str = "login") -> None:
-    """No-op when TURNSTILE_SECRET_KEY is unset locally; in a deployed env a missing
+async def verify_captcha(token: str | None, ip: str | None, action: str = "login", origin: str | None = None) -> None:
+    """`origin`: the page's own (sites.page_origin), PUBLIC_URL's by default. No-op when TURNSTILE_SECRET_KEY is unset locally; in a deployed env a missing
     secret refuses (CaptchaUnavailable) instead of silently skipping the check."""
     settings = get_settings()
     if not settings.turnstile_secret_key:
@@ -49,10 +49,10 @@ async def verify_captcha(token: str | None, ip: str | None, action: str = "login
     except Exception as exc:
         logger.error("captcha verification failed: %s", type(exc).__name__)
         raise CaptchaUnavailable from exc
-    # The token must have been minted for this form, on this service's own page
+    # The token must have been minted for this form, on the page it was posted from
     if not (
         result.get("success") is True
         and result.get("action") == action
-        and result.get("hostname") == urlsplit(settings.public_url).hostname
+        and result.get("hostname") == urlsplit(origin or settings.public_url).hostname
     ):
         raise CaptchaFailed

@@ -4,7 +4,7 @@
 <h1>{{ t.code_title }}</h1>
 <p class="lead">{{ t.code_lead.format(email=email) }}</p>
 {% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
-<form method="post" action="/login/code">
+<form method="post" action="{{ base }}/login/code">
   <input type="hidden" name="login_challenge" value="{{ challenge }}">
   <input type="hidden" name="lang" value="{{ lang }}">
   <input type="hidden" name="email" value="{{ email }}">
@@ -13,5 +13,5 @@
          maxlength="6" required {% if error %}aria-invalid="true"{% endif %} autofocus>
   <button type="submit">{{ t.verify }}</button>
 </form>
-<p class="switch"><a href="/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ lang }}">{{ t.different_email }}</a></p>
+<p class="switch"><a href="{{ base }}/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ lang }}">{{ t.different_email }}</a></p>
 {% endblock %}
