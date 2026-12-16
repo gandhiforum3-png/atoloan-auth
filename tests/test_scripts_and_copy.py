@@ -105,3 +105,16 @@ def test_other_algorithm_needs_replace():
     client, calls = _keys_admin(["RS256"])
     hydra_keys.ensure(client, "hydra.jwt.access-token", replace=True)
     assert [c[0] for c in calls] == ["GET", "DELETE", "POST"]
+
+
+def test_every_site_panel_has_its_copy_and_every_mapped_page_exists():
+    from pathlib import Path
+    from app.api.pages import SITE_OF
+    from app.copy import COPY
+
+    templates = Path(__file__).resolve().parents[1] / "app" / "templates"
+    assert all((templates / name).is_file() for name in SITE_OF)
+    for site in {*SITE_OF.values(), "customer"}:
+        for lang in COPY:
+            for part in ("name", "title", "lead"):
+                assert COPY[lang][f"hero_{site}_{part}"]
