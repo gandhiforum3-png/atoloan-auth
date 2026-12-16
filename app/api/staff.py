@@ -31,6 +31,7 @@ from app.copy import pick_language
 from app.core import passwords, webauthn_ceremony
 from app.core.captcha import client_ip
 from app.core.config import get_settings
+from app.core.sites import page_origin
 from app.db import get_engine
 from app.services import second_factor
 from app.services import staff as staff_service
@@ -128,7 +129,7 @@ async def verify_staff_passkey(
                     raise webauthn_ceremony.CeremonyFailed("not an active staff member")
                 new_count = webauthn_ceremony.verify_authentication(
                     credential, challenge=bytes(state["challenge"]), public_key=bytes(passkey["public_key"]),
-                    sign_count=int(passkey["sign_count"]), strict=True)
+                    sign_count=int(passkey["sign_count"]), origin=page_origin(request), strict=True)
                 await second_factor.record_use(conn, passkey["id"], new_count)
                 await staff_service.record_login(conn, staff["staff_id"])
                 subject = staff["staff_id"]
@@ -204,7 +205,8 @@ async def create_staff_passkey(
                 error = "start_over_invite"
             else:
                 try:
-                    new = webauthn_ceremony.verify_registration(credential, challenge=bytes(state["challenge"]), strict=True)
+                    new = webauthn_ceremony.verify_registration(credential, challenge=bytes(state["challenge"]),
+                                                              origin=page_origin(request), strict=True)
                 except webauthn_ceremony.CeremonyFailed as exc:
                     logger.info("staff passkey registration failed for %s: %s", invite["staff_id"], exc)
                     error = "passkey_failed"

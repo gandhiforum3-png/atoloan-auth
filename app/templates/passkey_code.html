@@ -4,7 +4,7 @@
 <h1>{{ t.passkey_code_title }}</h1>
 <p class="lead">{{ t.passkey_code_lead.format(email=email) }}</p>
 {% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
-<form method="post" action="/login/passkey/code">
+<form method="post" action="{{ base }}/login/passkey/code">
   <input type="hidden" name="login_challenge" value="{{ challenge }}">
   <input type="hidden" name="flow" value="{{ flow }}">
   <input type="hidden" name="lang" value="{{ lang }}">
@@ -14,7 +14,7 @@
          maxlength="6" required {% if error %}aria-invalid="true"{% endif %} autofocus>
   <button type="submit">{{ t.continue }}</button>
 </form>
-<form method="post" action="/login/passkey/setup">
+<form method="post" action="{{ base }}/login/passkey/setup">
   <input type="hidden" name="login_challenge" value="{{ challenge }}">
   <input type="hidden" name="flow" value="{{ flow }}">
   <input type="hidden" name="lang" value="{{ lang }}">

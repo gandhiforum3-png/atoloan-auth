@@ -20,7 +20,7 @@ from fastapi import APIRouter, BackgroundTasks, Form, Query, Request
 from app.api.pages import message_page, render
 from app.copy import pick_language
 from app.core.captcha import CaptchaFailed, CaptchaUnavailable, client_ip, verify_captcha
-from app.core.config import get_settings
+from app.core.sites import page_origin, signin_base
 from app.db import get_engine
 from app.integrations import dealer_hub, hydra
 from app.integrations.email import send_reset_link
@@ -51,7 +51,8 @@ async def _send_link(email: str, ip: str | None, lang: str) -> None:
             return
         async with get_engine().begin() as conn:
             token = await password_resets.issue(conn, subject=user["user_id"], email=user["email"], ip=ip)
-            link = f"{get_settings().public_url.rstrip('/')}/reset/{token}?lang={lang}"
+            # On Dealer Hub's address when dealers sign in there (DEALER_SIGNIN_URL)
+            link = f"{signin_base('dealer')}/reset/{token}?lang={lang}"
             await asyncio.to_thread(send_reset_link, user["email"], link, lang)
         logger.info("password reset link sent to dealer user %s", user["user_id"])
     except password_resets.ResetRateLimited:
@@ -75,7 +76,7 @@ async def request_reset(
     if not _EMAIL.match(email):
         return render(request, "reset_request.html", lang, status_code=400, email=email, error="bad_email")
     try:
-        await verify_captcha(turnstile_token, client_ip(request), action="reset")
+        await verify_captcha(turnstile_token, client_ip(request), action="reset", origin=page_origin(request))
     except CaptchaFailed:
         return render(request, "reset_request.html", lang, status_code=403, email=email, error="captcha_failed")
     except CaptchaUnavailable:

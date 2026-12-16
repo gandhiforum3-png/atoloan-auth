@@ -27,6 +27,8 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Form, Query, Request
+from urllib.parse import urlencode
+
 from fastapi.responses import RedirectResponse
 
 from app.api.pages import message_page, render
@@ -34,6 +36,7 @@ from app.copy import pick_language
 from app.core import webauthn_ceremony
 from app.core.captcha import CaptchaFailed, CaptchaUnavailable, client_ip, verify_captcha
 from app.core.config import get_settings
+from app.core.sites import site_for, site_of
 from app.db import get_engine
 from app.integrations import dealer_hub, hydra
 from app.integrations.email import send_disabled_notice, send_login_code
@@ -209,10 +212,20 @@ async def login_page(request: Request, login_challenge: str = _CHALLENGE, lang: 
             if has_passkey:
                 return await _accept(request, login_challenge, lang, kind, subject, amr=AMR_PASSKEY)
             if deadline <= datetime.now(timezone.utc):
-                return render(request, _FORM[kind], lang, challenge=login_challenge)
+                return _sign_in_form(request, kind, lang, login_challenge)
             return await _accept(request, login_challenge, lang, kind, subject, remember_until=deadline)
         return await _accept(request, login_challenge, lang, kind, subject)
 
+    return _sign_in_form(request, kind, lang, login_challenge)
+
+
+def _sign_in_form(request: Request, kind: Kind, lang: str, login_challenge: str):
+    """The form for this kind of account, on its own site's address when it has one
+    (DEALER_SIGNIN_URL / STAFF_SIGNIN_URL), otherwise here on PUBLIC_URL."""
+    home, here = site_for(kind), site_of(request)
+    if home != here:
+        base = home.url if home else f"{get_settings().public_url.rstrip('/')}/login"
+        return _redirect(f"{base}?{urlencode({'login_challenge': login_challenge, 'lang': lang})}")
     if kind == "staff":
         from app.api.staff import staff_login_page  # it imports this module
 

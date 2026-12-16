@@ -4,7 +4,7 @@
 <h1>{{ t.dealer_title }}</h1>
 <p class="lead">{{ t.dealer_lead }}</p>
 {% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
-<form method="post" action="/login/dealer">
+<form method="post" action="{{ base }}/login/dealer">
   <input type="hidden" name="login_challenge" value="{{ challenge }}">
   <input type="hidden" name="lang" value="{{ lang }}">
   <label for="email">{{ t.email_label }}</label>
@@ -15,6 +15,6 @@
          {% if error %}aria-invalid="true"{% endif %}>
   <button type="submit">{{ t.sign_in }}</button>
 </form>
-<p class="switch"><a href="/reset?lang={{ lang }}">{{ t.forgot_password }}</a></p>
-<p class="switch"><a href="/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ 'en' if lang == 'es' else 'es' }}">{{ t.switch_language }}</a></p>
+<p class="switch"><a href="{{ base }}/reset?lang={{ lang }}">{{ t.forgot_password }}</a></p>
+<p class="switch"><a href="{{ base }}/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ 'en' if lang == 'es' else 'es' }}">{{ t.switch_language }}</a></p>
 {% endblock %}

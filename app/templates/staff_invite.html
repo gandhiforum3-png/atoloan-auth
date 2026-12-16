@@ -7,7 +7,7 @@
 <p class="alert" role="alert" id="passkey-error" hidden>{{ t.passkey_cancelled }}</p>
 <p class="alert" role="alert" id="passkey-unsupported" hidden>{{ t.passkey_unsupported }}</p>
 <noscript><p class="alert">{{ t.passkey_noscript }}</p></noscript>
-<form method="post" action="/staff/invite/{{ token }}" id="passkey-form" data-mode="register" data-options="{{ options }}">
+<form method="post" action="{{ base }}/staff/invite/{{ token }}" id="passkey-form" data-mode="register" data-options="{{ options }}">
   <input type="hidden" name="flow" value="{{ flow }}">
   <input type="hidden" name="lang" value="{{ lang }}">
   <input type="hidden" name="credential" id="credential" value="">
@@ -19,5 +19,5 @@
   <input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="200">
   <button type="button" id="passkey-button">{{ t.invite_button }}</button>
 </form>
-<script src="/static/passkey.js" defer></script>
+<script src="{{ base }}/static/passkey.js" defer></script>
 {% endblock %}

@@ -33,6 +33,7 @@ from app.api.login import (
 from app.api.pages import message_page, render
 from app.copy import pick_language
 from app.core import webauthn_ceremony
+from app.core.sites import page_origin
 from app.db import get_engine
 from app.integrations import dealer_hub, hydra
 from app.integrations.email import send_passkey_code
@@ -84,7 +85,7 @@ async def verify_passkey(
                 raise webauthn_ceremony.CeremonyFailed("not one of this user's passkeys")
             new_count = webauthn_ceremony.verify_authentication(
                 credential, challenge=bytes(state["challenge"]), public_key=bytes(passkey["public_key"]),
-                sign_count=int(passkey["sign_count"]))
+                sign_count=int(passkey["sign_count"]), origin=page_origin(request))
             await second_factor.record_use(conn, passkey["id"], new_count)
             await second_factor.end_flow(conn, flow)
             ok = True
@@ -232,7 +233,8 @@ async def register_passkey(
                 return _start_over(request, lang, login_challenge)
             subject = state["subject"]
             try:
-                new = webauthn_ceremony.verify_registration(credential, challenge=bytes(state["challenge"]))
+                new = webauthn_ceremony.verify_registration(credential, challenge=bytes(state["challenge"]),
+                                                          origin=page_origin(request))
             except webauthn_ceremony.CeremonyFailed as exc:
                 logger.info("passkey registration failed for %s: %s", subject, exc)
                 error = "passkey_failed"

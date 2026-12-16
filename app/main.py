@@ -20,6 +20,7 @@ from app.api.passkey_login import router as passkey_router
 from app.api.reset import router as reset_router
 from app.api.staff import router as staff_router
 from app.core.config import get_settings
+from app.core.sites import SitePrefix, page_origin
 
 logging.basicConfig(level=logging.INFO)
 
@@ -51,12 +52,13 @@ _CSP = "; ".join([
 
 @app.middleware("http")
 async def guards(request: Request, call_next):
-    """CSRF: the forms only post from this service's own pages, and browsers always
+    """CSRF: the forms only post from their own page's origin (this service, or the site
+    it's served on: app/core/sites.py), and browsers always
     send Origin on a POST. Every page carries a one-time challenge in its URL, so
     no Referer leaves it, nothing is cached, and it can't be framed (clickjacking)."""
     # /internal/: service calls, no browser, so no Origin; authenticated by token instead
     if (request.method == "POST" and not request.url.path.startswith("/internal/")
-            and request.headers.get("origin") != settings.public_origin):
+            and request.headers.get("origin") != page_origin(request)):
         return PlainTextResponse("cross-origin request blocked", status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
@@ -72,6 +74,8 @@ async def guards(request: Request, call_next):
     return response
 
 
+# Outside the guards: they need to know which site (if any) the request came in through
+app.add_middleware(SitePrefix)
 app.mount("/static", StaticFiles(directory=str(Path(__file__).resolve().parent / "static")), name="static")
 app.include_router(health_router)
 app.include_router(login_router)

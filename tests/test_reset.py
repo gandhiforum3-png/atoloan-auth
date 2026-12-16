@@ -108,13 +108,13 @@ def test_turnstile_is_checked_for_the_reset_action(client, hub, mail, fake_db, f
 
     seen = []
 
-    async def verify(token, ip, action="login"):
-        seen.append((token, action))
+    async def verify(token, ip, action="login", origin=None):
+        seen.append((token, action, origin))
         raise CaptchaFailed
 
     monkeypatch.setattr(reset_api, "verify_captcha", verify)
     resp = _ask(client, **{"cf-turnstile-response": "t"})
-    assert resp.status_code == 403 and seen == [("t", "reset")] and hub["looked_up"] == []
+    assert resp.status_code == 403 and seen == [("t", "reset", ORIGIN)] and hub["looked_up"] == []
 
 
 def _token(fake_resets, client):

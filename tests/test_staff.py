@@ -80,7 +80,8 @@ def _enrolled(fake_staff, fake_2fa, staff_id=ANA, **member):
     authenticator = _authenticator()
     options = webauthn_ceremony.registration_options(challenge=b"c" * 32, subject=staff_id, email="a@b.example",
                                                      name="A", existing=[], strict=True)
-    new = webauthn_ceremony.verify_registration(authenticator.create(options), challenge=b"c" * 32, strict=True)
+    new = webauthn_ceremony.verify_registration(authenticator.create(options), challenge=b"c" * 32,
+                                                origin=ORIGIN, strict=True)
     fake_2fa.passkeys.setdefault(staff_id, []).append({"id": 500 + len(fake_2fa.passkeys), "credential_id": new.credential_id,
                                                        "public_key": new.public_key, "sign_count": new.sign_count,
                                                        "transports": new.transports})

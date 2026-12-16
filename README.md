@@ -47,7 +47,22 @@ browser only carries that row's id.
 - **Lost passkey:** the dealership's owner resets it in Dealer Hub. dealer-hub calls
   `DELETE /internal/users/{id}/passkeys`, which removes their passkeys, starts a fresh setup
   period and ends their sessions.
-- **Relying party:** RP ID is `PUBLIC_URL`'s host; the expected origin is `PUBLIC_URL`.
+- **Relying party:** RP ID is `WEBAUTHN_RP_ID`, else `PUBLIC_URL`'s host; the expected origin
+  is the page's own (`PUBLIC_URL`, or the site's when signing in on its address, below).
+
+## Sign-in on the sites' own addresses
+
+With `DEALER_SIGNIN_URL` / `STAFF_SIGNIN_URL` set (e.g. `https://dealer.<domain>/signin`),
+people never see `auth.<domain>`: Hydra still sends every sign-in to `PUBLIC_URL/login`, which
+sends a dealer or staff sign-in on (303) to its site's `/signin`. That site's ingress passes
+`/signin` here with the site's `Host`, and `app/core/sites.py` serves the sign-in pages under
+the prefix: the forms, passkey steps, password reset and staff invite, never `/internal`,
+consent or logout (404). A form must be posted from the same site's origin. Reset and invite
+emails link to the site's address. Customers still sign in on `PUBLIC_URL`.
+
+Passkeys then need `WEBAUTHN_RP_ID` set to the parent domain the sites and `auth.<domain>`
+share (e.g. `atoloans.com`). Changing the RP ID orphans every passkey already made: dealers set
+theirs up again, and staff need a reset (a new invite).
 - **Pages:** server-rendered (`templates/passkey*.html`). The ceremony runs in
   `static/passkey.js`, with no inline script, so the CSP is unchanged.
 
@@ -305,4 +320,7 @@ HYDRA_BIN=/path/to/hydra DEALER_HUB_DIR=../atoloan-dealer-hub-backend \
 | `STAFF_CLIENTS` | staff-web | Hydra clients whose users are Atoloan staff (password, then passkey) |
 | `ADMIN_SITE_URL` | http://localhost:5176 | where a staff invite sends the new staff member |
 | `STAFF_INVITE_HOURS` | 72 | how long a staff invite link works |
+| `DEALER_SIGNIN_URL` | (unset) | dealers sign in here, e.g. `https://dealer.<domain>/signin` (see above) |
+| `STAFF_SIGNIN_URL` | (unset) | staff sign in here, e.g. `https://admin.<domain>/signin` |
+| `WEBAUTHN_RP_ID` | `PUBLIC_URL`'s host | the domain passkeys belong to: the sites' shared parent when they host sign-in |
 | `ENABLE_DOCS` | false | expose `/docs` |

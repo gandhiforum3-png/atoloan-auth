@@ -4,7 +4,7 @@
 <h1>{{ t.staff_title }}</h1>
 <p class="lead">{{ t.staff_lead }}</p>
 {% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
-<form method="post" action="/login/staff">
+<form method="post" action="{{ base }}/login/staff">
   <input type="hidden" name="login_challenge" value="{{ challenge }}">
   <input type="hidden" name="lang" value="{{ lang }}">
   <label for="email">{{ t.email_label }}</label>
@@ -16,5 +16,5 @@
   <button type="submit">{{ t.sign_in }}</button>
 </form>
 <p class="switch">{{ t.staff_lost }}</p>
-<p class="switch"><a href="/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ 'en' if lang == 'es' else 'es' }}">{{ t.switch_language }}</a></p>
+<p class="switch"><a href="{{ base }}/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ 'en' if lang == 'es' else 'es' }}">{{ t.switch_language }}</a></p>
 {% endblock %}
