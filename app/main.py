@@ -60,7 +60,10 @@ async def guards(request: Request, call_next):
         return PlainTextResponse("cross-origin request blocked", status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
-    response.headers["Referrer-Policy"] = "no-referrer"
+    # same-origin, not no-referrer: under no-referrer Chrome sends "Origin: null" on
+    # form posts and the check above refuses every one. same-origin still keeps the
+    # challenge in the URL from leaking to any other site.
+    response.headers["Referrer-Policy"] = "same-origin"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = _CSP
