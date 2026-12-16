@@ -45,10 +45,10 @@ class Settings(BaseSettings):
     # (email + password, checked by dealer-hub), comma-separated
     customer_clients: str = "customer-web"
     dealer_clients: str = "dealer-web"
-    # Hydra client ids whose users are Atoloan staff: a passkey alone, no password or
-    # email (auth plan step 5c). They're invited by email to create their passkey.
+    # Hydra client ids whose users are Atoloan staff: email and password, then a passkey
+    # (auth plan step 5c). They're invited by email to choose the password and create the passkey.
     staff_clients: str = "staff-web"
-    # The staff admin site, where an invite sends a new staff member once their passkey exists
+    # The staff admin site, where an invite sends a new staff member once their password and passkey exist
     admin_site_url: str = "http://localhost:5176"
     staff_invite_hours: int = 72
 

@@ -1,4 +1,4 @@
-// Passkey step of dealer sign-in (atoloans-auth, auth plan step 5b).
+// Passkey steps of dealer and staff sign-in and the staff invite (atoloans-auth).
 // The server renders the WebAuthn options as JSON (binary fields base64url) in
 // data-options; this asks the browser for the passkey, then posts the answer back as
 // JSON in the hidden "credential" field. A static file, so the page's CSP allows no
@@ -69,6 +69,8 @@
   }
 
   button.addEventListener("click", function () {
+    // The staff invite's password fields: the browser's own checks first
+    if (form.reportValidity && !form.reportValidity()) return;
     errorBox.hidden = true;
     button.disabled = true;
     var request = mode === "register"

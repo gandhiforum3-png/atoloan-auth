@@ -29,11 +29,14 @@ CREATE TABLE auth_challenges (
 CREATE SEQUENCE auth_staff_id_seq;
 CREATE TABLE auth_staff (
     staff_id TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login_at TIMESTAMPTZ, created_by TEXT);
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login_at TIMESTAMPTZ, created_by TEXT, password_hash TEXT);
 CREATE UNIQUE INDEX auth_staff_email_lower ON auth_staff (lower(email));
 CREATE TABLE auth_staff_invites (
     token_hash BYTEA PRIMARY KEY, staff_id TEXT NOT NULL REFERENCES auth_staff (staff_id) ON DELETE CASCADE,
-    expires_at TIMESTAMPTZ NOT NULL, used_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now())
+    expires_at TIMESTAMPTZ NOT NULL, used_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE auth_staff_login_failures (
+    id BIGSERIAL PRIMARY KEY, email TEXT NOT NULL, ip TEXT NOT NULL, failed_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX ix_auth_staff_login_failures_email ON auth_staff_login_failures (email, failed_at)
 """
 
 
@@ -121,18 +124,18 @@ async def test_invites_are_single_use_hashed_and_replaced(conn):
 
 
 async def test_flows_are_bound_and_used_once(conn):
-    login_flow = await st.start_login(conn, "lc-1", b"x" * 32)
-    second = await st.start_login(conn, "lc-2", b"y" * 32)  # another browser's sign-in isn't disturbed
+    login_flow = await st.start_login(conn, "STF-000001", "lc-1", b"x" * 32)
+    second = await st.start_login(conn, "STF-000002", "lc-2", b"y" * 32)  # another browser's sign-in isn't disturbed
     assert await st.take_flow(conn, login_flow, "staff_login", "lc-2") is None
     assert (await st.take_flow(conn, login_flow, "staff_login", "lc-1"))["challenge"] == b"x" * 32
     assert await st.take_flow(conn, login_flow, "staff_login", "lc-1") is None
-    assert (await st.take_flow(conn, second, "staff_login", "lc-2"))["subject"] == ""
+    assert (await st.take_flow(conn, second, "staff_login", "lc-2"))["subject"] == "STF-000002"
 
     await st.create_staff(conn, email="a@x.example", name="A", created_by=None)
     reg = await st.start_registration(conn, "STF-000001", "tok-a", b"z" * 32)
     assert await st.take_flow(conn, reg, "staff_register", st.invite_binding("tok-b")) is None
     assert (await st.take_flow(conn, reg, "staff_register", st.invite_binding("tok-a")))["subject"] == "STF-000001"
-    expired = await st.start_login(conn, "lc-3", b"w" * 32)
+    expired = await st.start_login(conn, "STF-000001", "lc-3", b"w" * 32)
     await conn.execute(text("UPDATE auth_challenges SET expires_at = now() - interval '1 second' WHERE id = :i"), {"i": expired})
     assert await st.take_flow(conn, expired, "staff_login", "lc-3") is None
     assert await st.take_flow(conn, "not-a-uuid", "staff_login", "lc-3") is None
@@ -153,3 +156,33 @@ async def test_passkey_lookup_remove_and_login(conn):
 
 def test_invite_lifetime_comes_from_settings():
     assert st.invite_ttl() == timedelta(hours=72)
+
+
+async def test_password_and_sign_in_record(conn):
+    await st.create_staff(conn, email="Ana@X.example", name="A", created_by=None)
+    assert await st.sign_in_record(conn, " ana@x.EXAMPLE ") == {"staff_id": "STF-000001", "active": True, "password_hash": None}
+    await st.set_password(conn, "STF-000001", "$2b$hash")
+    assert (await st.sign_in_record(conn, "ana@x.example"))["password_hash"] == "$2b$hash"
+    await st.set_password(conn, "STF-000001", None)
+    assert (await st.sign_in_record(conn, "ana@x.example"))["password_hash"] is None
+    assert await st.sign_in_record(conn, "nobody@x.example") is None
+
+
+async def test_login_throttle(conn):
+    for _ in range(st.MAX_FAILURES - 1):
+        await st.record_failed_login(conn, "a@x.example", "198.51.100.7")
+    assert not await st.login_throttled(conn, "a@x.example", "198.51.100.7")
+    await st.record_failed_login(conn, "a@x.example", "198.51.100.7")
+    assert await st.login_throttled(conn, "a@x.example", "198.51.100.7")
+    assert not await st.login_throttled(conn, "a@x.example", "192.0.2.1")  # another address
+    assert not await st.login_throttled(conn, "b@x.example", "198.51.100.7")  # another email
+    # Old failures don't count
+    await conn.execute(text("UPDATE auth_staff_login_failures SET failed_at = now() - interval '16 minutes'"))
+    assert not await st.login_throttled(conn, "a@x.example", "198.51.100.7")
+    # The ceiling per email, across addresses
+    for i in range(st.MAX_FAILURES_PER_EMAIL):
+        await st.record_failed_login(conn, "a@x.example", f"203.0.113.{i}")
+    assert await st.login_throttled(conn, "a@x.example", "192.0.2.1")
+    await st.record_failed_login(conn, "a@x.example", "192.0.2.1")
+    await st.clear_failed_logins(conn, "a@x.example", "192.0.2.1")
+    assert await conn.scalar(text("SELECT count(*) FROM auth_staff_login_failures WHERE ip = '192.0.2.1'")) == 0

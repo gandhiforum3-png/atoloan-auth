@@ -72,15 +72,15 @@ _STAFF_INVITE = {
     "en": (
         "Your Atoloans staff sign-in",
         "Hi {name},\n\nYou've been given access to the Atoloans staff admin site. "
-        "Create the passkey you'll sign in with here (the link works once, for {hours} hours):\n{link}\n\n"
-        "Use your phone's or computer's screen lock, or a security key. No password is needed.\n"
+        "Choose your password and create your passkey here (the link works once, for {hours} hours):\n{link}\n\n"
+        "You'll sign in with both. Keep the passkey on a device only you use, such as your phone, or on a security key.\n"
         "If you weren't expecting this, ignore this email.",
     ),
     "es": (
         "Tu acceso de personal de Atoloans",
         "Hola {name}:\n\nTe dieron acceso al sitio de administración del personal de Atoloans. "
-        "Crea aquí la llave de acceso con la que iniciarás sesión (el enlace funciona una vez, durante {hours} horas):\n{link}\n\n"
-        "Usa el bloqueo de pantalla de tu teléfono o computadora, o una llave de seguridad. No necesitas contraseña.\n"
+        "Elige tu contraseña y crea tu llave de acceso aquí (el enlace funciona una vez, durante {hours} horas):\n{link}\n\n"
+        "Iniciarás sesión con ambas. Guarda la llave en un dispositivo que solo uses tú, como tu teléfono, o en una llave de seguridad.\n"
         "Si no lo esperabas, ignora este correo.",
     ),
 }

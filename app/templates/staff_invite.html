@@ -11,7 +11,13 @@
   <input type="hidden" name="flow" value="{{ flow }}">
   <input type="hidden" name="lang" value="{{ lang }}">
   <input type="hidden" name="credential" id="credential" value="">
-  <button type="button" id="passkey-button" autofocus>{{ t.invite_button }}</button>
+  <input type="email" name="username" value="{{ email }}" autocomplete="username" hidden readonly>
+  <label for="password">{{ t.invite_password_label }}</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="200"
+         autofocus {% if error and error.startswith('password') %}aria-invalid="true"{% endif %}>
+  <label for="confirm">{{ t.confirm_password_label }}</label>
+  <input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="200">
+  <button type="button" id="passkey-button">{{ t.invite_button }}</button>
 </form>
 <script src="/static/passkey.js" defer></script>
 {% endblock %}

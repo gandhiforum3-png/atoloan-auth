@@ -296,10 +296,16 @@ class FakeStaff:
         self.invites = {}  # token -> {staff_id, used, expired}
         self.flows = {}    # id -> {purpose, subject, challenge, binding}
         self.logins = []
+        self.passwords = {}  # staff_id -> bcrypt hash (auth_staff.password_hash)
+        self.failures = []   # (email, ip) wrong passwords
 
-    def add(self, staff_id="STF-000001", email="ana@atoloans.example", name="Ana", active=True):
+    def add(self, staff_id="STF-000001", email="ana@atoloans.example", name="Ana", active=True, password=None):
         self.members[staff_id] = {"staff_id": staff_id, "email": email, "name": name, "active": active,
                                   "created_at": self.now(), "last_login_at": None}
+        if password is not None:
+            from app.core.passwords import hash_password
+
+            self.passwords[staff_id] = hash_password(password)
         return self.members[staff_id]
 
     def install(self, monkeypatch):
@@ -342,6 +348,28 @@ class FakeStaff:
         async def remove_passkeys(conn, staff_id):
             return len(fake.f2.passkeys.pop(staff_id, []))
 
+        async def sign_in_record(conn, email):
+            for i, m in fake.members.items():
+                if m["email"].lower() == email.strip().lower():
+                    return {"staff_id": i, "active": m["active"], "password_hash": fake.passwords.get(i)}
+            return None
+
+        async def set_password(conn, staff_id, password_hash):
+            if password_hash is None:
+                fake.passwords.pop(staff_id, None)
+            else:
+                fake.passwords[staff_id] = password_hash
+
+        async def login_throttled(conn, email, ip):
+            here = sum(1 for f in fake.failures if f == (email, ip))
+            return here >= st.MAX_FAILURES or sum(1 for e, _ in fake.failures if e == email) >= st.MAX_FAILURES_PER_EMAIL
+
+        async def record_failed_login(conn, email, ip):
+            fake.failures.append((email, ip))
+
+        async def clear_failed_logins(conn, email, ip):
+            fake.failures = [f for f in fake.failures if f != (email, ip)]
+
         async def issue_invite(conn, staff_id):
             for inv in fake.invites.values():
                 if inv["staff_id"] == staff_id:
@@ -369,9 +397,10 @@ class FakeStaff:
                         return {"id": p["id"], "subject": subject, "public_key": p["public_key"], "sign_count": p["sign_count"]}
             return None
 
-        async def start_login(conn, login_challenge, challenge):
+        async def start_login(conn, staff_id, login_challenge, challenge):
             flow_id = str(uuid.uuid4())
-            fake.flows[flow_id] = {"purpose": "staff_login", "subject": "", "challenge": challenge, "binding": login_challenge}
+            fake.flows[flow_id] = {"purpose": "staff_login", "subject": staff_id, "challenge": challenge,
+                                   "binding": login_challenge}
             return flow_id
 
         async def start_registration(conn, staff_id, token, challenge):
@@ -390,6 +419,7 @@ class FakeStaff:
             return {"subject": f["subject"], "challenge": f["challenge"]}
 
         for fn in (get_staff, active_staff, list_staff, create_staff, set_active, record_login, remove_passkeys,
+                   sign_in_record, set_password, login_throttled, record_failed_login, clear_failed_logins,
                    issue_invite, live_invite, use_invite, passkey_by_credential, start_login, start_registration, take_flow):
             monkeypatch.setattr(st, fn.__name__, fn)
         return self

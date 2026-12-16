@@ -4,16 +4,17 @@
 <h1>{{ t.staff_title }}</h1>
 <p class="lead">{{ t.staff_lead }}</p>
 {% if error %}<p class="alert" role="alert">{{ t[error] }}</p>{% endif %}
-<p class="alert" role="alert" id="passkey-error" hidden>{{ t.passkey_cancelled }}</p>
-<p class="alert" role="alert" id="passkey-unsupported" hidden>{{ t.passkey_unsupported }}</p>
-<noscript><p class="alert">{{ t.passkey_noscript }}</p></noscript>
-<form method="post" action="/login/staff/verify" id="passkey-form" data-mode="login" data-options="{{ options }}">
+<form method="post" action="/login/staff">
   <input type="hidden" name="login_challenge" value="{{ challenge }}">
-  <input type="hidden" name="flow" value="{{ flow }}">
   <input type="hidden" name="lang" value="{{ lang }}">
-  <input type="hidden" name="credential" id="credential" value="">
-  <button type="button" id="passkey-button" autofocus>{{ t.staff_button }}</button>
+  <label for="email">{{ t.email_label }}</label>
+  <input id="email" name="email" type="email" autocomplete="username" inputmode="email" required maxlength="320"
+         value="{{ email or '' }}" autofocus>
+  <label for="password">{{ t.password_label }}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="200"
+         {% if error %}aria-invalid="true"{% endif %}>
+  <button type="submit">{{ t.sign_in }}</button>
 </form>
 <p class="switch">{{ t.staff_lost }}</p>
-<script src="/static/passkey.js" defer></script>
+<p class="switch"><a href="/login?login_challenge={{ challenge | urlencode }}&amp;lang={{ 'en' if lang == 'es' else 'es' }}">{{ t.switch_language }}</a></p>
 {% endblock %}

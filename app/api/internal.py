@@ -8,7 +8,7 @@ Routes for other services, never browsers: dealer-hub only, with its service tok
   GET    /internal/staff                            staff:read        Atoloan staff, for the admin site
   POST   /internal/staff                            staff:manage      add a staff member and email their invite
   PATCH  /internal/staff/{staff_id}                 staff:manage      deactivate or reactivate
-  POST   /internal/staff/{staff_id}/reset           staff:manage      lost passkey: remove theirs, email a new invite
+  POST   /internal/staff/{staff_id}/reset           staff:manage      lost password or passkey: clear both, email a new invite
 
 Staff routes take the acting staff member (`actor`, STF-…) from dealer-hub, which checked
 their token; it's logged and recorded, and nobody can deactivate or reset themselves.
@@ -206,16 +206,18 @@ async def change_staff(staff_id: str, body: StaffChange, request: Request) -> St
 
 @router.post("/staff/{staff_id}/reset", status_code=204)
 async def reset_staff(staff_id: str, body: Actor, request: Request) -> Response:
-    """A lost passkey: remove every passkey, end the sessions, email a new invite."""
+    """A lost password or passkey: clear the password, remove every passkey, end the
+    sessions, email a new invite (which sets both again)."""
     await _dealer_hub(request, "staff:manage")
     staff_id, actor = _staff_id(staff_id), _staff_id(body.actor)
     if actor == staff_id:
-        return JSONResponse(status_code=409, content={"detail": "ask another staff member to reset your passkey"})
+        return JSONResponse(status_code=409, content={"detail": "ask another staff member to reset your sign-in"})
     async with get_engine().begin() as conn:
         member = await staff_service.get_staff(conn, staff_id)
         if member is None:
             raise HTTPException(status_code=404, detail="no such staff member")
         removed = await staff_service.remove_passkeys(conn, staff_id)
+        await staff_service.set_password(conn, staff_id, None)
         token = await staff_service.issue_invite(conn, staff_id)
     await _end_sessions(staff_id)
     logger.info("staff member %s reset by %s (%d passkeys removed)", staff_id, actor, removed)
