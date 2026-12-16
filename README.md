@@ -184,7 +184,7 @@ no token exchange (RFC 8693), so the dealer's token itself is the proof. See `cl
 
 | Path | What it does |
 |---|---|
-| `GET /login?login_challenge=` | The app's sign-in form (customer email, or dealer email and password); a browser Hydra remembers goes straight back, after checking the account is still active |
+| `GET /login?login_challenge=` | The app's sign-in form (customer email, or dealer email and password); a browser Hydra remembers goes straight back, after checking the account is still active. Remembered as another kind of account (it signed in to another of our sites: customer, dealer or staff), that browser's Hydra login session is ended (by its `sid`, no other browser's) and the browser is sent back to Hydra's own authorization URL, so this site's sign-in form appears instead of a refusal |
 | `POST /login/email` | Customers: Turnstile, then email a code (5 per hour per email) |
 | `POST /login/code` | Customers: check the code (5 tries per code, 10 per day per email), accept the login with Hydra |
 | `POST /login/dealer` | Dealers: dealer-hub checks the password, then the passkey step (not accepted yet) |

@@ -3,7 +3,9 @@ Hydra's login endpoint: who is signing in.
 
 GET  /login?login_challenge=…     Hydra sends the browser here. A remembered browser
                                   (skip) goes straight back, once the account is checked
-                                  still active; otherwise the sign-in form for the app:
+                                  still active (remembered as another kind of account, from
+                                  another of our sites: that browser's sign-in is forgotten
+                                  and this one starts afresh); otherwise the sign-in form:
                                     customer apps (CUSTOMER_CLIENTS): email -> 6-digit code
                                     dealer apps (DEALER_CLIENTS):     email + password
                                     staff apps (STAFF_CLIENTS):       email + password, then
@@ -131,6 +133,38 @@ async def _accept(request: Request, challenge: str, lang: str, kind: Kind, subje
         return message_page(request, lang, "unavailable", 503)
 
 
+def _kind_of_subject(subject: str) -> Kind | None:
+    """Whose subject this is: staff STF-…, dealer users USR-…, customers a number."""
+    if subject.startswith("STF-"):
+        return "staff"
+    if subject.startswith("USR-"):
+        return "dealer"
+    if subject.isdigit():
+        return "customer"
+    return None
+
+
+async def _switch_account(request: Request, login: dict, challenge: str, lang: str, kind: Kind):
+    """The browser is remembered as another kind of account (someone signed in to another
+    of our sites in it). Forget that sign-in in this browser only and start this one
+    afresh: Hydra then has no session to skip with and shows this site's sign-in page.
+    Without this, Hydra would only let the remembered account in, and this site refuses it."""
+    sid = login.get("session_id") or ""
+    request_url = login.get("request_url") or ""
+    # Hydra's own authorization URL, back on Hydra (auth.<domain>/oauth2/auth); anything else
+    # would make this an open redirect
+    if not sid or not request_url.startswith(get_settings().public_origin + "/oauth2/auth?"):
+        logger.warning("remembered %s account on a %s sign-in, and no way to restart it", _kind_of_subject(login.get("subject") or ""), kind)
+        return await _reject(request, challenge, lang, "signed in as another kind of account")
+    try:
+        await hydra.revoke_login_session(sid)
+    except hydra.HydraUnavailable:
+        return message_page(request, lang, "unavailable", 503)
+    logger.info("browser remembered as a %s account: forgotten here for a %s sign-in",
+                _kind_of_subject(login.get("subject") or "") or "unknown", kind)
+    return _redirect(request_url)
+
+
 async def _still_active(kind: Kind, subject: str) -> bool | None:
     """Whether a remembered subject may still sign in; None if that can't be checked now."""
     if kind == "customer":
@@ -158,6 +192,8 @@ async def login_page(request: Request, login_challenge: str = _CHALLENGE, lang: 
         # Hydra remembers this browser. The account may have been closed,
         # disabled or deactivated since, so check before letting it straight back in.
         subject = login.get("subject") or ""
+        if _kind_of_subject(subject) != kind:
+            return await _switch_account(request, login, login_challenge, lang, kind)
         active = await _still_active(kind, subject)
         if active is None:
             return message_page(request, lang, "unavailable", 503)

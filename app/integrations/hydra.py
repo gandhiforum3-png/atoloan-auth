@@ -115,6 +115,22 @@ async def revoke_subject_sessions(subject: str) -> None:
             raise HydraUnavailable(path)
 
 
+async def revoke_login_session(sid: str) -> None:
+    """End one browser's login session (Hydra's session_id): that browser has to sign
+    in again, every other browser of the same person is left alone."""
+    base = get_settings().hydra_admin_url.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            response = await client.delete(base + "/admin/oauth2/auth/sessions/login", params={"sid": sid})
+    except httpx.HTTPError as exc:
+        logger.error("hydra DELETE login session failed: %s", type(exc).__name__)
+        raise HydraUnavailable("login session") from exc
+    # 404: already gone
+    if response.status_code >= 400 and response.status_code != 404:
+        logger.error("hydra DELETE login session returned %s", response.status_code)
+        raise HydraUnavailable("login session")
+
+
 async def get_logout_request(challenge: str) -> dict:
     return await _call("GET", "logout", "", challenge)
 
